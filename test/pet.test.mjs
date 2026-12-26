@@ -605,7 +605,7 @@ test('download()：把 pet-client 模板生成到数据目录 app/（含 physics
   const env = startModule()
   const r = await env.exports.download()
   assert.equal(r.ok, true)
-  for (const f of ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'README.md']) {
+  for (const f of ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'README.md']) {
     assert.ok(existsSync(join(r.dir, f)), `${f} 已生成`)
   }
   const host = JSON.parse(readFileSync(join(dirname(r.dir), 'host.json'), 'utf8'))
@@ -711,6 +711,7 @@ test('autoRegenClient：升级后 app/ 未被手改 → 模块重启时自动重
   writeFileSync(join(app, 'main.js'), '// 旧版 main.js\n')
   unlinkSync(join(app, 'package.json'))
   unlinkSync(join(app, 'desktop-link.cjs'))
+  unlinkSync(join(app, 'life.js'))
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
   const st = env.exports.clientStatus()
   assert.equal(st.outdated, true, '升级后模板与凭据签名不一致 = outdated')
@@ -729,6 +730,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   await env.exports.download()
   const app = env.api.dataDir('app')
   unlinkSync(join(app, 'desktop-link.cjs'))
+  unlinkSync(join(app, 'life.js'))
   writeFileSync(join(app, 'main.js'), '// 原版入口\n')
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
   const prefs = env.api.dataDir('pet-enhanced.json')
@@ -736,6 +738,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   const upgraded = startModule()
   assert.equal(upgraded.exports.clientStatus().healthy, true)
   assert.deepEqual(readFileSync(join(app, 'desktop-link.cjs')), readFileSync(join(MODULE_DIR, 'pet-client', 'desktop-link.cjs')))
+  assert.deepEqual(readFileSync(join(app, 'life.js')), readFileSync(join(MODULE_DIR, 'pet-client', 'life.js')))
   assert.equal(readFileSync(prefs, 'utf8'), '{"autoStart":false}')
 })
 
@@ -2368,6 +2371,7 @@ test('1.0.14：defaults 与 /config 下发甩抛物理与互动开关；坏值�
   assert.equal(mod.defaults.petGravity, 1400)
   assert.equal(mod.defaults.petRestitution, 0.78)
   assert.equal(mod.defaults.petAnimRate, 1)
+  assert.equal(mod.defaults.petNaturalIdle, true)
   assert.equal(mod.defaults.petShowBalance, true)
   assert.equal(mod.defaults.petClickChase, false)
   assert.equal(mod.defaults.petTeaseChase, false)
@@ -2380,15 +2384,18 @@ test('1.0.14：defaults 与 /config 下发甩抛物理与互动开关；坏值�
   assert.equal(cfg.status, 200)
   assert.deepEqual(cfg.json.physics, { gravity: 1400, restitution: 0.78 }, '/config.physics 默认口径')
   assert.equal(cfg.json.animRate, 1, '/config.animRate 默认口径')
+  assert.equal(cfg.json.naturalIdle, true)
   assert.equal(cfg.json.balanceEnabled, true, '/config.balanceEnabled 默认开')
   assert.equal(cfg.json.clickChase, false, '/config.clickChase 默认关')
   assert.equal(cfg.json.teaseChase, false, '/config.teaseChase 默认关')
 
   // 正常值原样透传
-  env.api.saveSettings({ petGravity: 800, petRestitution: 0.5, petAnimRate: 1.5 })
+  env.api.saveSettings({ petGravity: 800, petRestitution: 0.5, petAnimRate: 1.5, petNaturalIdle: false })
   const cfg2 = await env.call('/config')
   assert.deepEqual(cfg2.json.physics, { gravity: 800, restitution: 0.5 })
   assert.equal(cfg2.json.animRate, 1.5)
+  assert.equal(cfg2.json.naturalIdle, false)
+  assert.equal(env.exports.status().naturalIdle, false)
 
   // 坏值回落：超界夹回 min/max；非数字回落 defaults（别让坏配置把桌宠弄失灵）
   env.api.saveSettings({ petGravity: 99, petRestitution: 5, petAnimRate: 'abc' })

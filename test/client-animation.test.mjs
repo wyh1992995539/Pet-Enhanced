@@ -1,25 +1,38 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Script } from 'node:vm'
+import { createContext, Script } from 'node:vm'
 
 const html = readFileSync(new URL('../pet-client/index.html', import.meta.url), 'utf8')
 const page = new Script(html.match(/<script>([\s\S]*?)<\/script>/)[1], { filename: 'index.html' })
+const life = new Script(readFileSync(new URL('../pet-client/life.js', import.meta.url), 'utf8'), { filename: 'life.js' })
 const pack = {
   anims: Object.fromEntries(['idle', 'walk', 'wave', 'say', 'tap', 'busy', 'ok'].map(id => [id, `https://pet.invalid/${id}.webm`])),
   pools: { idle: ['idle'], speak: ['say'], click: ['tap'] },
   workStatus: { working: 'busy', success: 'ok' },
 }
+const labels = {
+  idle: '待机呼吸休闲', code: '写代码', tap: '点击回应-开心跃动',
+  shy: '点击回应-害羞惊讶', laugh: '点击回应-挠痒咯咯笑', pout: '点击回应-傲娇生气',
+  lifted: '被鼠标拖拽悬空反馈', startled: '被吓一跳',
+}
+const lifePack = {
+  ...pack, labels,
+  anims: { ...pack.anims, ...Object.fromEntries(Object.keys(labels).map(id => [id, `https://pet.invalid/${id}.webm`])) },
+}
+const enabled = { enabled: true, paused: false, hover: true }
 
 // 执行真实渲染脚本。只替代 DOM、时钟和解码器，媒体事件由各用例按顺序送达。
-function renderer(t) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 })
+function renderer(t, initialPack = pack) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: new Date(2026, 0, 7, 9, 10).getTime() })
   const nodes = {}
   const getElementById = id => nodes[id] ??= Object.assign(new EventTarget(), {
     style: { display: 'none' }, dataset: {},
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false } },
   })
   const video = getElementById('anim')
+  const stage = getElementById('stage')
+  stage.getBoundingClientRect = () => ({ top: 12, left: 20, width: 240, height: 240 })
   Object.defineProperty(video, 'src', {
     get() { return this.currentSrc },
     set(url) {
@@ -50,15 +63,139 @@ function renderer(t) {
     signal('error')
   }
   const api = new EventTarget()
-  page.runInNewContext({
+  const context = createContext({
     window: api, document: Object.assign(new EventTarget(), { getElementById }),
-    innerWidth: 280, innerHeight: 264, Date, setTimeout, clearTimeout, requestAnimationFrame() {},
+    innerWidth: 280, innerHeight: 264, Date, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame() {},
   })
-  api.__setPack(pack)
+  life.runInContext(context)
+  page.runInContext(context)
+  function pointer(type, clientX = 140, clientY = 120) {
+    const event = Object.assign(new Event(type), { button: 0, pointerId: 1, clientX, clientY })
+    stage.dispatchEvent(event)
+  }
+  api.__setPack(initialPack)
   playing()
   end()
-  return { api, video, info: api.__playAnimInfo, playing, end, fail }
+  return { api, video, info: api.__playAnimInfo, playing, end, fail, pointer }
 }
+
+test('自然待机按时段选片，播完先回呼吸立绘，再次空闲才继续', t => {
+  const { api, info, end } = renderer(t, lifePack)
+  api.__setLife(enabled)
+  assert.equal(info().kind, 'still')
+  t.mock.timers.tick(175_000)
+  assert.equal(info().kind, 'idle')
+  assert.equal(info().anim, 'code')
+  end()
+  assert.equal(info().anim, 'idle')
+  end()
+  assert.equal(info().kind, 'still')
+})
+
+test('专注时撤销已排好的自然待机，解除后恢复', t => {
+  const { api, info } = renderer(t, lifePack)
+  api.__setLife(enabled)
+  api.__setLife({ ...enabled, paused: true })
+  t.mock.timers.tick(175_000)
+  assert.equal(info().kind, 'still')
+  api.__setLife(enabled)
+  t.mock.timers.tick(175_000)
+  assert.equal(info().anim, 'code')
+  api.__setLife({ ...enabled, paused: true })
+  assert.equal(info().anim, 'idle')
+  api.__playAnim('wave')
+  api.__setLife(enabled)
+  api.__setLife({ ...enabled, paused: true })
+  assert.equal(info().anim, 'wave')
+})
+
+for (const [kind, activate] of [
+  ['work', api => api.__setWork('working')],
+  ['move', api => api.__startMoveAnim('walk')],
+  ['menu', api => api.__playAnim('wave')],
+]) {
+  test(`自然待机和高速落地不能打断 ${kind}`, t => {
+    const { api, info } = renderer(t, lifePack)
+    api.__setLife(enabled)
+    activate(api)
+    t.mock.timers.tick(175_000)
+    api.__landReaction(1450)
+    assert.equal(info().kind, kind)
+  })
+}
+
+test('按头、脸、身体映射实际动画，连续摸头逐步变换反应', t => {
+  const { api, info } = renderer(t, lifePack)
+  api.__setLife(enabled)
+  for (const [zone, anim] of [['head', 'tap'], ['head', 'shy'], ['head', 'pout'], ['face', 'shy'], ['body', 'laugh']]) {
+    t.mock.timers.tick(500)
+    api.__playClick(zone, false)
+    assert.equal(info().kind, 'click')
+    assert.equal(info().anim, anim)
+  }
+})
+
+test('头部悬停离开后取消，停留后只回应一次；实际点脸和身体仍可接续', t => {
+  const { api, info, pointer, end } = renderer(t, lifePack)
+  api.__setLife(enabled)
+  pointer('pointermove', 140, 60)
+  t.mock.timers.tick(1000)
+  pointer('pointerleave')
+  t.mock.timers.tick(2000)
+  assert.equal(info().kind, 'still')
+  pointer('pointermove', 140, 60)
+  t.mock.timers.tick(2000)
+  assert.equal(info().anim, 'tap')
+  end()
+  end()
+  pointer('pointermove', 140, 60)
+  t.mock.timers.tick(2000)
+  assert.equal(info().kind, 'still')
+  for (const [y, anim] of [[120, 'shy'], [210, 'laugh']]) {
+    pointer('pointerdown', 140, y)
+    pointer('pointerup', 140, y)
+    assert.equal(info().anim, anim)
+    t.mock.timers.tick(500)
+  }
+})
+
+test('越过拖拽阈值才悬空，松手恢复，只有高速落地才受惊', t => {
+  const { api, info, pointer, end } = renderer(t, lifePack)
+  api.__setLife(enabled)
+  pointer('pointerdown')
+  pointer('pointermove', 143)
+  assert.equal(info().kind, 'still')
+  pointer('pointermove', 180)
+  assert.equal(info().kind, 'drag')
+  assert.equal(info().anim, 'lifted')
+  end()
+  assert.equal(info().kind, 'drag')
+  pointer('pointerup', 180)
+  assert.equal(info().anim, 'idle')
+  end()
+  api.__landReaction(150)
+  assert.equal(info().kind, 'still')
+  api.__landReaction(1450)
+  assert.equal(info().kind, 'land')
+  assert.equal(info().anim, 'startled')
+  end()
+  assert.equal(info().anim, 'idle')
+})
+
+test('旧包没有中文标签时保留点击池，拖动和落地不乱选素材', t => {
+  const { api, info, pointer, end } = renderer(t)
+  api.__setLife(enabled)
+  api.__playClick('face', false)
+  assert.equal(info().anim, 'tap')
+  end()
+  end()
+  pointer('pointerdown')
+  pointer('pointermove', 180)
+  pointer('pointerup', 180)
+  api.__landReaction(1450)
+  t.mock.timers.tick(175_000)
+  assert.equal(info().kind, 'still')
+})
 
 test('云朵显示正文时，桌宠主窗仍能播放指定动作并传回回执', t => {
   const { api, info, end } = renderer(t)

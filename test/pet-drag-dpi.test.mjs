@@ -168,8 +168,8 @@ test('index.html：拖拽只发信号三桥，不再出现 e.screenX / screenInf
   assert.match(s, /__squash\s*&&\s*(window\.)?__squash\(300\)/, '捏触发走 __squash（轻捏冲击档）')
   assert.match(s, /__bubble\(/, '捏伴随气泡文案')
   // 松手/拖动/取消都要清捏定时器
-  const clearCount = (s.match(/pinchTimer\s*=\s*null/g) || []).length
-  assert.ok(clearCount >= 3, `松手/拖动/取消三条路径都清 pinchTimer（实测 ${clearCount} 处）`)
+  assert.match(s, /const markDragged = [^]*?clearTimeout\(dragging\.pinchTimer\)/, '越过拖动阈值取消长按')
+  assert.match(s, /function finishHold\(\) \{\s*clearTimeout\(dragging\.pinchTimer\)/, '收尾取消长按')
   // 旧回调保留可用
   for (const hook of ['__squash', '__onThrowEnd', '__playClick', '__setAnimRate']) assert.ok(s.includes(hook), `旧渲染钩子 ${hook} 保留`)
 })
@@ -285,8 +285,9 @@ test('hold 微捏 JS：pointerdown 加类；pointerup 与 pointercancel 两路�
   const rel = s.match(/const releaseHold\s*=\s*\(\)\s*=>\s*\{[\s\S]*?\}/)
   assert.ok(rel, '有 shared 收尾函数 releaseHold')
   assert.match(rel[0], /classList\.remove\('hold-squash'\)/, 'releaseHold 内移除 .hold-squash')
-  const callCount = (s.match(/releaseHold\(\)/g) || []).length
-  assert.ok(callCount >= 2, `pointerup 与 pointercancel 两路都调用 releaseHold()（实测 ${callCount} 处调用）`)
+  assert.match(s, /function finishHold\(\) \{[^}]*releaseHold\(\)/, '统一收尾时恢复形变')
+  assert.match(s, /const endDrag = [^}]*finishHold\(\)/, '松手走统一收尾')
+  assert.match(s, /stage\.addEventListener\('pointercancel'[^}]*finishHold\(\)/, '取消也走统一收尾')
 })
 
 test('450ms 捏捏契约仍在位：__squash + 气泡、一次按住最多一次，未被 hold 微捏改动碰掉', () => {
@@ -295,8 +296,7 @@ test('450ms 捏捏契约仍在位：__squash + 气泡、一次按住最多一次
   assert.match(s, /if\s*\(!dragging\s*\|\|\s*dragging\.moved\s*\|\|\s*dragging\.pinched\)\s*return/, '守卫：移动过/已触发不再触发')
   assert.match(s, /__squash\s*&&\s*(window\.)?__squash\(300\)/, '捏触发走 __squash（轻捏冲击档）')
   assert.match(s, /__bubble\(/, '捏伴随气泡文案')
-  const clearCount = (s.match(/pinchTimer\s*=\s*null/g) || []).length
-  assert.ok(clearCount >= 3, `松手/拖动/取消三条路径都清 pinchTimer（实测 ${clearCount} 处）`)
+  assert.match(s, /function finishHold\(\) \{[^}]*clearTimeout\(dragging\.pinchTimer\)[^}]*dragging = null/, '清计时器后再清拖拽状态')
 })
 
 // ---------- 四轮增量：白屏自愈（render-process-gone / did-fail-load，2026-11-07） ----------
@@ -324,7 +324,7 @@ test('白屏自愈②：did-fail-load 主框架重试 ≤2、-3 放行、did-fin
   assert.match(fail[0], /loadRetryLeft <= 0\) return/, '重试余量耗尽就停（≤2，不无限重试）')
   assert.match(fail[0], /loadRetryLeft--/, '重试一次扣一次')
   assert.match(fail[0], /win\.loadFile\(/, '失败重试走 loadFile')
-  assert.match(s, /win\.webContents\.on\('did-finish-load', \(\) => \{\s*loadRetryLeft = 2\s+win\.__packPushed = false\s+lastWorkState = ''\s*\}\)/, '加载成功后重置重试计数并重新同步素材和工作档位')
+  assert.match(s, /win\.webContents\.on\('did-finish-load', \(\) => \{\s*loadRetryLeft = 2\s+win\.__packPushed = false\s+win\.__lifeState = null\s+syncLife\(\)\s+lastWorkState = ''\s*\}\)/, '加载成功后重置重试计数并重新同步素材、自然待机和工作档位')
   assert.match(s, /let loadRetryLeft = 2/, '初始重试余量 = 2')
   assert.match(s, /kind:\s*'load-fail'/, '加载失败走 debugIconLog 留痕')
 })

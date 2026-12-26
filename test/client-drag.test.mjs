@@ -44,7 +44,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     stdin: Object.assign(new EventEmitter(), { write: line => commands.push(line) }),
   })
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
-  const emit = (name, arg) => ipcMain.emit('pet:' + name, {}, arg)
+  const emit = (name, ...args) => ipcMain.emit('pet:' + name, {}, ...args)
   let renderer, window
   const reportSpan = (left, right, sender = renderer, top) => ipcMain.emit('pet:span', { sender }, left, right, top)
   const electron = {
@@ -317,6 +317,48 @@ test('渲染页先上报点击、再结束拖动时，仅显式开启点击追�
     await flush()
     assert.equal(c.posts.some(p => p.kind === 'click'), expected)
     assert.ok(!c.posts.some(p => p.reason === 'busy'))
+  }
+})
+
+test('透明的跳跃空间不挤占桌面，不改变上下边界和脚底', async () => {
+  const { rect, cursor, emit, tick } = await client({ dpi: 1.5 })
+  const bottom = rect.y + rect.height
+  emit('fit', 316, 52)
+  assert.equal(rect.y + rect.height, bottom)
+  emit('drag-start')
+  cursor.y = -600
+  tick(200)
+  assert.equal(rect.y + 52, 0)
+  tick(200)
+  emit('drag-end', false)
+  tick(11_000)
+  assert.equal(rect.y + rect.height, 1080)
+  emit('fit', 264, 0)
+  assert.equal(rect.y + rect.height, 1080)
+})
+
+test('只在首次触地时回传甩出速度，原地轻放不产生受惊信号', async () => {
+  for (const vy of [0, 1450]) {
+    const { emit, tick, scripts } = await client()
+    emit('throw', { vx: 0, vy })
+    const signals = () => scripts.filter(js => js.includes('__landReaction'))
+    tick(64)
+    assert.deepEqual(signals(), [])
+    tick(11_000)
+    assert.deepEqual(signals(), vy ? ['window.__landReaction?.(1450)'] : [])
+  }
+})
+
+test('本地待机与行为大脑独立，遵守小动作禁用和隐藏状态', async () => {
+  for (const [disabledActions, enabled] of [[[], true], [['idle_anim'], false]]) {
+    const { scripts, window } = await client({ config: { naturalIdle: true, behavior: { enabled: false, disabledActions } } })
+    const last = () => scripts.filter(js => js.includes('__setLife')).at(-1)
+    const state = paused => 'window.__setLife?.(' + JSON.stringify({ enabled, paused, hover: true }) + ')'
+    assert.equal(last(), state(false))
+    window.hide()
+    assert.equal(last(), state(true))
+    window.show()
+    assert.equal(last(), state(false))
   }
 })
 

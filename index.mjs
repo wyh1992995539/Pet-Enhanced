@@ -42,7 +42,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.12',
+  version: '1.1.0-enhanced.13',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
@@ -87,6 +87,7 @@ export default {
     petGravity: 1400,                  // 下落加速度 px/s²（200~4000；1400 = dsh-pet 原版手感）
     petRestitution: 0.78,              // 落地反弹保留速度比例（0.3~0.95；0.78 = Q 弹不疯跳）
     petAnimRate: 1,                    // 动画节奏倍率（0.5~2）：>1 更活泼（空闲轮播间隔 ÷ 它）
+    petNaturalIdle: true,
     petShowBalance: true,              // 右键菜单「查看余额」：开才显示菜单项
     petClickChase: false,              // 点击扑上来抓鼠标（默认关；关 = 点了只播点击动画不追）
     petTeaseChase: false,              // 晃鼠标勾引追（默认关；关 = 晃鼠标不扑）
@@ -162,6 +163,7 @@ export default {
     { key: 'petGravity', label: '下落加速度', type: 'number', min: 200, max: 4000, hint: '甩抛后往下掉的加速度（px/s²）。默认 1400（原版手感）；调小飘得慢（月球感），调大掉得快更利落' },
     { key: 'petRestitution', label: '落地反弹系数', type: 'number', min: 0.3, max: 0.95, hint: '落地时保留多少速度反弹（0~1 取小数）。默认 0.78（Q 弹）；调小像砸在地上，调大接近 0.95 会停不下来地跳' },
     { key: 'petAnimRate', label: '动画节奏倍率', type: 'number', min: 0.5, max: 2, hint: '空闲小动作的节奏快慢：1 = 正常，2 = 间隔减半更活泼，0.5 = 更慵懒。只影响动画间隔，不改变物理与移动速度' },
+    { key: 'petNaturalIdle', label: '自然待机', type: 'switch', hint: '空闲时按本地时间播放安静的小动作，鼠标停在头上也会回应。专注、聊天、录音时暂停。无需开启行为大脑，关闭「小动作」也会停用。' },
     { key: 'petShowBalance', label: '右键「查看余额」', type: 'switch', hint: '点击后用 DSH 进程的 DEEPSEEK_API_KEY 查询对应 DeepSeek 账户余额，仅限本机。修改环境变量后重启 DSH。关闭时隐藏菜单并停用查询。' },
     { key: 'petClickChase', label: '点击扑鼠标', type: 'switch', hint: '点击桌宠时扑上来抓鼠标（带冷却）。默认关：关 = 只播点击动画，不追鼠标' },
     { key: 'petTeaseChase', label: '晃鼠标勾引追', type: 'switch', hint: '在桌宠旁边快速晃鼠标时她可能扑上来追（带冷却）。默认关：关 = 晃鼠标不触发追逐' },
@@ -970,7 +972,7 @@ export default {
     // 表现是「行为层整体不生效」而面板一切正常，极难发现。这里拿「模板签名」和「生成时记下的签名」
     // 对账：缺文件 / 内容不符 / 模板比生成物新，一律在 status 里明说，面板据此提示重新生成。
     // 只读对账，绝不自动覆盖用户手改过的 app/（生成走 installClient，由面板按钮触发）。
-    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
+    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
     const CLIENT_OPTIONAL = ['README.md'] // 只复制不校验：文档缺失不影响运行
     const CLIENT_STAMP = 'client-stamp.json' // 生成时写进 app/ 的签名凭据
     const fileHash = (p) => {
@@ -3799,7 +3801,7 @@ export default {
       api.core.http.send(res, 200, {
         ok: true, name: 'aurabot-pet', version: api.version,
         online: online(), focus: focusOn(), scale: petScale(), releaseLand: petReleaseLand(), bootId, seq,
-        physics: petPhysics(), animRate: petAnimRate(), balanceEnabled: petShowBalance(),
+        physics: petPhysics(), animRate: petAnimRate(), naturalIdle: api.settings().petNaturalIdle !== false, balanceEnabled: petShowBalance(),
         balanceConfigured: local.isLocal(req) && petShowBalance() && balance.configured(),
         clickChase: petClickChase(), teaseChase: petTeaseChase(), // 面板回显抓鼠标两开关（默认都关）
         carrier: s.carrier, modality: s.modality, fallbackToQQ: s.petFallbackToQQ !== false,
@@ -3861,6 +3863,7 @@ export default {
         physics: petPhysics(),
         // 动画节奏倍率：客户端把空闲轮播间隔 ÷ 它（>1 更活泼）；坏值服务端已回落 1
         animRate: petAnimRate(),
+        naturalIdle: api.settings().petNaturalIdle !== false,
         // 互动开关（1.0.14）：「查看余额」菜单显隐 / 点击扑鼠标 / 晃鼠标勾引追（布尔口径在取值函数里统一收口）
         balanceEnabled: petShowBalance(),
         clickChase: petClickChase(),
@@ -4208,7 +4211,7 @@ export default {
           ...online(), focus: focusOn(), scale: petScale(), releaseLand: petReleaseLand(), carrier: s.carrier, modality: s.modality, bootId, seq,
           // 甩抛物理与互动开关（1.0.14）：面板守卫 pet.physics / pet.animRate / pet.balanceEnabled /
           // pet.clickChase / pet.teaseChase 看的就是这份（host.js /panel/pet/status 用 use('pet').status()）
-          physics: petPhysics(), animRate: petAnimRate(),
+          physics: petPhysics(), animRate: petAnimRate(), naturalIdle: s.petNaturalIdle !== false,
           balanceEnabled: petShowBalance(), clickChase: petClickChase(), teaseChase: petTeaseChase(),
           pack: activePack(), playbackCount: playbacks.length,
           // 素材包概况：面板「素材包」卡用它显示状态（内建模块的 settings 不渲染表单，只能走 status + /panel/pet/*）

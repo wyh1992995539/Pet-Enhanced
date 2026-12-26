@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld('petBridge', {
   stopThrow: () => ipcRenderer.send('pet:throw-stop'),
   /** 窗口贴合内容：渲染页按「气泡是否显示/气泡实际高度」上报需要的基础高度（缩放前 px），
    *  主进程按当前倍率换算后向上长高/向下缩回，避免 430 高的透明空白常驻（底边不动，桌宠不跳）。 */
-  fitWindow: (baseH) => ipcRenderer.send('pet:fit', Number(baseH) || 0),
+  fitWindow: (baseH, padding) => ipcRenderer.send('pet:fit', Number(baseH) || 0, Number(padding) || 0),
   // 左右边缘按视口宽度归一化，头顶按视口高度归一化。页面缩放和系统缩放可以不同。
   reportSpan: (left, right, top) => ipcRenderer.send('pet:span', left, right, top),
   onBubbleArea: (fn) => ipcRenderer.on('pet:bubble-area', (_e, left, right) => fn(left, right)),

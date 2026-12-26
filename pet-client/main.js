@@ -156,6 +156,7 @@ function pushPackToRenderer() {
   }
   const js = `window.__setPack && window.__setPack(${JSON.stringify({
     anims,
+    labels: view?.labels || {},
     pools: view ? view.animations : { idle: [], speak: [], click: [] },
     weights: view ? view.weights : {},
     events: view ? view.events : {},
@@ -180,6 +181,11 @@ let curScale = 1
 // 刚缩掉的上方空白又被加回来（实测过：窗口先 290 后跳回 473）。
 const REST_H = 264 // 16(底距)+240(舞台)+8(顶距)
 let fitBaseH = REST_H
+let topPadding = 0
+// 只有透明的动画留白可以越过屏幕顶部，气泡或角色区域仍受屏幕约束。
+function minWindowY(top, height) {
+  return top - Math.max(0, Math.min(Math.round(topPadding * curScale), height - Math.round(REST_H * curScale)))
+}
 // 拖动期间气泡可能另报新高度。在真正调整窗口前，位置更新沿用已应用的高度。
 let appliedHeight = BASE_H
 // 松手后落地开关（服务端 /config 的 releaseLand）：开 = 按甩出速度抛出去并落回地面（原行为）；
@@ -188,6 +194,7 @@ let appliedHeight = BASE_H
 let releaseLand = true
 // ---------- /config 参数化契约（服务端 /config 下发，8 秒轮询即时生效）----------
 let animRate = 1          // 动画节奏倍率 0.5~2（缺省 1）：渲染端挤压/idle 节拍按它缩放
+let naturalIdle = false
 let balanceEnabled = true // 右键「查看余额」显隐（缺省 true；菜单没有这一项时其他项照常可点）
 let cfgPhysics = null     // /config 的 physics.{gravity,restitution}（缺省 null = 只用默认/包物理）
 let clickChase = false    // 点击扑鼠标独立闸（默认关；=== true 口径，服务端已收口）
@@ -256,6 +263,8 @@ async function refreshConfig() {
       else if (wasChatEnabled !== chatCfg.enabled) refreshCloudSettings()
       updateVoiceConfig(cfg)
       if (changed || !win.__packPushed) { win.__packPushed = true; pushPackToRenderer() }
+      naturalIdle = cfg.naturalIdle !== false
+      syncLife()
       // 干活状态：/config 也带当前档位（客户端重启/漏事件时靠它对一次，不弹提示、不再提醒）
       if ((cfg.work?.state || '') !== lastWorkState) {
         applyWork({ state: (cfg.work && cfg.work.state) || '', task: (cfg.work && cfg.work.task) || '', text: '', notify: false })
@@ -516,7 +525,7 @@ function clampWindowToArea() {
   const [w, h] = winSizeDip()
   const area = screen.getDisplayNearestPoint({ x: wx + w / 2, y: wy + h / 2 }).workArea
   const nx = clampPetX(wx, area.x, area.width, w)
-  const ny = Math.round(Math.min(Math.max(wy, area.y), area.y + area.height - h))
+  const ny = Math.round(Math.min(Math.max(wy, minWindowY(area.y, h)), area.y + area.height - h))
   if (nx !== Math.round(wx) || ny !== Math.round(wy)) setWinPos(nx, ny)
 }
 /** 所有显示器 bounds 的并集（虚拟桌面）：拖拽允许跨屏走，但窗口绝不能跑出所有屏之外。
@@ -570,7 +579,8 @@ function startThrow(vx, vy) {
   const d0 = virtualDesktopBounds()
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi)
   // 起点也先钳回虚拟桌面（历史 bug 已把桌宠扔出屏时，这一甩自动拉回来）
-  let st = { x: clampPetX(wx, d0.x, d0.w, w0), y: clamp(wy, d0.y, d0.y + d0.h - h0), vx, vy }
+  let st = { x: clampPetX(wx, d0.x, d0.w, w0), y: clamp(wy, minWindowY(d0.y, h0), d0.y + d0.h - h0), vx, vy }
+  let landingSpeed = Math.round(Math.hypot(vx, vy))
   const ph = effectivePhysics()
   const t0 = Date.now()
   let last = t0
@@ -636,6 +646,11 @@ function startThrow(vx, vy) {
       squashAt = now
       win.webContents.executeJavaScript(`window.__squash && window.__squash(${Math.round(impact)})`).catch(() => {})
     }
+    // 用松手初速区分快甩与从高处轻放，只在第一次触地时回应。
+    if (impact > 0 && landingSpeed) {
+      win.webContents.executeJavaScript(`window.__landReaction?.(${landingSpeed})`).catch(() => {})
+      landingSpeed = 0
+    }
     if (st.atRest) { finish(); return }
     thrower = setTimeout(stepFrame, THROW_FRAME_MS)
   }
@@ -667,6 +682,22 @@ function setFocusMode(enabled) {
     hideBubble()
   }
   focusOn = enabled
+  syncLife()
+}
+// 只允许本地原地动画。行为大脑开启时由原有摸摸逻辑处理悬停，避免双响。
+function syncLife() {
+  if (!win || win.isDestroyed() || !behaviorCfg.configLoaded) return
+  const state = JSON.stringify({
+    enabled: naturalIdle && behaviorActionEnabled('idle_anim'),
+    paused: !desktopVisible() || focusOn || chatOpen || Boolean(voiceTurn),
+    hover: !behaviorCfg.enabled,
+  })
+  if (win.__lifeState === state) return
+  const target = win
+  target.__lifeState = state
+  target.webContents.executeJavaScript(`window.__setLife?.(${state})`).catch(() => {
+    if (target.__lifeState === state) target.__lifeState = null
+  })
 }
 function desktopVisible() {
   return win && !win.isDestroyed() && win.isVisible()
@@ -777,7 +808,7 @@ function moveWindowTo(getTarget, opts) {
         const wantX = x + (Number(target.x) - (x + b.offsetX + b.width / 2))
         const wantY = y + (Number(target.y) - (y + b.offsetY + b.height / 2))
         gx = clampPetX(wantX, area.x, area.width, w)
-        gy = Math.round(Math.min(Math.max(wantY, area.y), area.y + area.height - h))
+        gy = Math.round(Math.min(Math.max(wantY, minWindowY(area.y, h)), area.y + area.height - h))
       }
       const dx = gx - x
       const dy = gy - y
@@ -1858,7 +1889,7 @@ ipcMain.on('pet:move', (_e, { x, y }) => {
   const [w, h] = winSizeDip()
   const d = virtualDesktopBounds()
   const nx = clampPetX(x, d.x, d.w, w)
-  const ny = Math.round(Math.min(Math.max(y, d.y), d.y + d.h - h))
+  const ny = Math.round(Math.min(Math.max(y, minWindowY(d.y, h)), d.y + d.h - h))
   // 丢弃重复坐标：渲染页已按帧合并，但同一位置仍可能连发（对齐后指针抖动等）——重复就不必再动窗口
   // lastMove 由 setWinPos 统一维护（抛掷/行为移动之后也不会变成陈数据）
   if (lastMove && lastMove.x === nx && lastMove.y === ny) return
@@ -1916,7 +1947,7 @@ function dragLoop() {
   const targetX = c.x - d.grabOffset.x
   const nx = clampPetX(targetX, dd.x, dd.w, w)
   d.edge = Math.sign(targetX - nx)
-  const ny = Math.round(Math.min(Math.max(c.y - d.grabOffset.y, dd.y), dd.y + dd.h - h))
+  const ny = Math.round(Math.min(Math.max(c.y - d.grabOffset.y, minWindowY(dd.y, h)), dd.y + dd.h - h))
   const key = nx + ',' + ny
   if (key !== d.lastPos) { d.lastPos = key; if (!setWinPos(nx, ny)) { stopDrag(); return } }
   d.trail.push({ t: now, x: c.x, y: c.y }) // 主进程直接采 DIP 轨迹（初速估算直接可用，无需换算）
@@ -1975,10 +2006,11 @@ function applyFitWindow(force) {
   const [x, y] = win.getPosition()
   setWinPos(x, y + oldH - h, h)
 }
-ipcMain.on('pet:fit', (_e, baseH) => {
+ipcMain.on('pet:fit', (_e, baseH, padding) => {
   if (!win || win.isDestroyed()) return
   // 记住「内容需要的基础高度」：applyScale 之后 /config 的 scale 变化时也按它算，别回到 430
   fitBaseH = Math.min(BASE_H, Math.max(REST_H, Math.round(Number(baseH)) || REST_H))
+  topPadding = Math.max(0, Math.min(fitBaseH - REST_H, Math.round(Number(padding)) || 0))
   if (fitBaseH > REST_H) updateBubbleArea(win.getPosition()[0], winSizeDip()[0])
   else lastBubbleArea = ''
   applyFitWindow(false)
@@ -2191,6 +2223,7 @@ const chatWinAlive = () => Boolean(chatOpen && chatWin && !chatWin.isDestroyed()
 const cloudMode = () => voiceTurn ? 'voice' : chatOpen ? 'chat' : cloudNote ? 'bubble' : ''
 const fromCloud = e => chatWin && !chatWin.isDestroyed() && chatWin.webContents === e.sender
 function reportChatState() {
+  syncLife()
   apiPost('/chat/state', { open: chatWinAlive(), hotkey: hotkeyState, hotkeyKey: hotkeyReg || chatCfg.hotkey })
 }
 
@@ -2568,6 +2601,7 @@ function applyVoiceTalkHotkey() {
 function stopVoiceTurn(turn, message) {
   if (!turn || voiceTurn !== turn) return
   voiceTurn = null
+  syncLife()
   clearTimeout(turn.guard)
   turn.request?.controller.abort()
   if (!turn.win.isDestroyed()) turn.win.destroy()
@@ -2612,6 +2646,7 @@ function toggleVoiceTalk() {
     })
   } catch { return voiceNotice('无法启动录音窗，请重试') }
   const turn = voiceTurn = { win: w, state: 'preparing', mic: false }
+  syncLife()
   armVoiceWatchdog(turn)
   applyTrayMenu()
   if (cloudNote && !cloudNote.collapsed) clearNote()
@@ -2865,11 +2900,14 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     loadRetryLeft = 2
     win.__packPushed = false
+    win.__lifeState = null
+    syncLife()
     lastWorkState = ''
   })
   win.once('ready-to-show', () => { clampWindowToArea(); pushPackToRenderer(); pushAnimRate() })
-  win.on('show', () => { clampWindowToArea(); stopThrow() }) // 重新显示时确保回到屏幕内、且没有残留的飞行循环
+  win.on('show', () => { clampWindowToArea(); stopThrow(); syncLife() }) // 重新显示时确保回到屏幕内、且没有残留的飞行循环
   win.on('hide', () => {
+    syncLife()
     stopThrow()
     stopDrag()
     if (chatWin) releaseCloud()

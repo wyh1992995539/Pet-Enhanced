@@ -29,15 +29,16 @@
   #pet.mood-sad { transform: scale(.88) rotate(4deg); filter: saturate(.4) brightness(.9); }
   /* webm 动画层（P1）：素材就绪时盖住静态形象。默认按 240 宽渲染（640×360 素材 → 135 高），
      首帧后由 applyStageCrop 放大平移，让人物填满舞台（行内 width/height/left/bottom 会覆盖这里） */
-  #anim { position: absolute; left: 0; bottom: 0; width: 240px; display: none;
+  #anim { position: absolute; left: 0; bottom: 0; width: 240px; display: none; pointer-events: none;
     transform-origin: 50% 100%; /* 原来只挂在 .squashing 上，2026-11-07 挪成常态：hold 微捏/落地挤压共用同一原点 */
     transition: transform .05s ease-out; }
   #anim.squashing { transform-origin: 50% 100%; }
+  #transition { position: absolute; display: none; pointer-events: none; }
   /* 拖动只轻压，避免抓住头部时人物突然缩到指针下方。原版半高形变留给原地长按。 */
   #pet.hold-squash, #anim.hold-squash { transform: scale(1.03, .94); }
   #pet.hold-squash.pinched, #anim.hold-squash.pinched { transform: scale(1.08, .5); }
   /* 气泡：锚在宠物头顶（人物裁切后头顶≈舞台上沿，即窗口底往上 16+240=256px），向上生长、中心对齐。
-     窗口高随内容伸缩：气泡收起 264，弹出时主进程按气泡实高向上长（上限 430）。 */
+     窗口高随内容伸缩：基础 264，默认包另留 52 透明空间，气泡按实高向上长（上限 430）。 */
   #bubble {
     position: absolute; left: 20px; bottom: 268px; width: 240px; box-sizing: border-box;
     background: rgba(255, 255, 255, .97); border: 1px solid #bcd9ea; border-radius: 12px;
@@ -69,8 +70,10 @@
          初始先藏起来，免得素材表到达前的几百毫秒里闪一下蓝色圆圈。 -->
     <div id="pet" class="mood-neutral" style="display:none">🐳</div>
     <video id="anim" autoplay muted playsinline></video>
+    <canvas id="transition" aria-hidden="true"></canvas>
   </div>
 <script src="physics.js"></script>
+<script src="life.js"></script>
 <script>
   const bubble = document.getElementById('bubble')
   const bubbleTag = document.getElementById('bubbleTag')
@@ -78,7 +81,38 @@
   const pet = document.getElementById('pet')
   const stage = document.getElementById('stage')
   const video = document.getElementById('anim')
+  const still = document.getElementById('transition')
   const P = window.PetPhysics
+
+  // 换源时浏览器会先清空 video。只在切换时取一帧，等新片有画面再淡出，不常驻第二个解码器。
+  let fade = null, frameCleanup = null
+  function clearFrame() {
+    clearTimeout(frameCleanup)
+    fade?.cancel()
+    fade = null
+    still.style.display = 'none'
+  }
+  function holdFrame() {
+    if (video.readyState < 2 || video.error || !video.videoWidth || !video.videoHeight) return
+    clearFrame()
+    try {
+      still.width = video.videoWidth
+      still.height = video.videoHeight
+      still.getContext('2d').drawImage(video, 0, 0)
+      const style = getComputedStyle(video)
+      for (const prop of ['width', 'height', 'left', 'bottom', 'transform', 'transformOrigin']) {
+        still.style[prop] = style[prop]
+      }
+      still.style.display = 'block'
+    } catch { clearFrame() }
+  }
+  video.addEventListener('loadeddata', () => {
+    if (still.style.display !== 'block' || video.readyState < 2) return
+    if (!still.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return clearFrame()
+    fade = still.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, fill: 'forwards' })
+    // 隐藏、被遮挡或休眠时合成器可能不发 finish，恢复显示时不能残留旧帧。
+    frameCleanup = setTimeout(clearFrame, 130)
+  })
 
   // ---------- 动画节奏倍率（/config 的 animRate，0.5~2，缺省 1；2026-11-07 参数化契约）----------
   // 只管渲染端的节拍：落地挤压时长、idle 轮播间隔都按它缩放（值越大节奏越快）。
@@ -86,7 +120,11 @@
   let animRate = 1
   window.__setAnimRate = (r) => {
     const v = Number(r)
-    if (Number.isFinite(v) && v > 0) animRate = Math.min(2, Math.max(0.5, v))
+    if (!Number.isFinite(v) || v <= 0) return
+    const rate = Math.min(2, Math.max(0.5, v))
+    if (rate === animRate) return
+    animRate = rate
+    if (idleTimer) scheduleIdle()
   }
 
   // ---------- 素材裁边（修「桌宠上方空白区域过大」）----------
@@ -174,14 +212,24 @@
 
   // ---------- 形象包（P1/P4）：动画池 + 权重 + 物理参数；缺素材回静态形象 ----------
   let packAnims = {}   // 动画名 → 带 token 的素材地址（主进程给）
+  let labelIds = new Map()
   let pools = { idle: [], speak: [], click: [] }
   let weights = {}
   let physicsParams = null
   let workMap = {}     // 干活状态 → 动画 id（服务端按命名约定/包配置解析好）
   window.__setPack = (p) => {
     const previousWork = workMap[workState]
-    packAnims = p && p.anims ? p.anims : {}
-    resetStageCrop() // 换包：上一份素材的裁切量不能套到新素材上，等首帧重新量
+    const next = p?.anims || {}
+    if (!video.dataset.anim || next[video.dataset.anim] !== packAnims[video.dataset.anim]) {
+      resetStageCrop()
+      clearFrame()
+    }
+    packAnims = next
+    labelIds = new Map(Object.entries(p?.labels || {}).map(([id, label]) => [label, id]))
+    // 默认包最高的音符距画面顶部仅 6px。固定保留从脚底到素材上沿的空间，
+    // 不逐动作调整窗高；额外透明区不拦点击，也不限制向上拖动。
+    const headroom = labelIds.get('待机呼吸休闲') === 'anim-058' && next['anim-058'] ? 52 : 0
+    if (headroom !== topPadding) { topPadding = headroom; refitWindow() }
     coolDown = {} // 主进程重推素材表（重连/换包）：冷却全部清零，从干净状态开始
     failStreak = 0
     clearTimeout(recoveryTimer)
@@ -207,12 +255,7 @@
   // currentKind 只表示当前这段视频的来源。移动、工作意图独立保存，插播结束再取最新值。
   let currentAnim = ''
   let currentKind = ''
-  // 自动轮播开关（2026-10-30 关掉）：以前 playIdle 首尾相接、永不停，AI 行为动作播到一半
-  // 就被 idle 接力切走，看起来像「动作没执行」。现在默认**不自动播**，只在
-  //   ① AI 行为动作点播（playAnimByName / __playIdleOnce）
-  //   ② 说话气泡（speak 池）
-  //   ③ 用户点击（click 池）
-  // 时播一段，播完回静态立绘。要恢复老行为：window.__setAutoIdle(true)。
+  // 旧的连续轮播只保留调试入口。自然待机在静止后计时，两者互斥。
   let autoIdle = false
   // 素材故障冷却（修「不定时变鲸鱼」）：加载连续失败只临时跳过 5 分钟，不再永久摘除——
   // DSH 重启窗口期、端口漂移、GPU 解码 hiccup 都是暂时性的，摘除了就永远播不回来。
@@ -222,6 +265,11 @@
   const COOL_MS = 5 * 60_000
   const FAIL_STREAK_MAX = 3
   const available = name => !!packAnims[name] && !(coolDown[name] > Date.now())
+  function labelId(label) {
+    const id = labelIds.get(label) || label
+    return id && Object.hasOwn(packAnims, id) && available(id) ? id : ''
+  }
+  const hasLabel = label => Boolean(labelId(label))
   function pickFrom(poolName, exclude) {
     const pool = (pools[poolName] || []).filter(n => n !== exclude && available(n))
     if (!pool.length) return ''
@@ -233,7 +281,10 @@
     return pool[pool.length - 1]
   }
   function stopVideo() {
+    naturalPlaying = false
     clearTimeout(moveTimer)
+    clearTimeout(idleTimer)
+    clearFrame()
     video.onended = video.onerror = null
     video.pause(); video.removeAttribute('src'); video.style.display = 'none'
     delete video.dataset.anim
@@ -257,17 +308,18 @@
     if (workState && playWork()) return
     if (autoIdle) { playIdle(); return }
     if (video.ended && video.src === packAnims[currentAnim] && isIdleFrame(currentAnim) && currentKind !== 'move') {
-      currentAnim = ''; currentKind = 'still'; return
+      currentAnim = ''; currentKind = 'still'; scheduleIdle(); return
     }
     playStill()
   }
   /** 待机帧：判断当前这段是不是待机池里的（是就不用换段，原地定格最自然）。 */
   function isIdleFrame(name) {
-    return Boolean(name) && (pools.idle || []).includes(name) && video.style.display !== 'none'
+    const rest = labelId('待机呼吸休闲')
+    return Boolean(name) && (rest ? name === rest : (pools.idle || []).includes(name)) && video.style.display !== 'none'
   }
   /** 摆静态立绘：播一段待机动画，播完停在末帧（不循环、不接下一段）。 */
   function playStill() {
-    const name = (currentKind === 'move' && pickFrom('idle', moveAnimId)) || pickFrom('idle')
+    const name = labelId('待机呼吸休闲') || (currentKind === 'move' && pickFrom('idle', moveAnimId)) || pickFrom('idle')
     if (!name) { stopVideo(); return } // 待机池全在冷却 / 没有 idle 素材：退回 emoji 兜底
     // kind 用 'idle'：这样播放中**单击还能打断**（`__playClick` 只放行 idle），
     // 播完再标成 'still' 表示「现在是定格立绘、没在播」。
@@ -278,6 +330,10 @@
   function playAnim(name, onEnd, kind) {
     const url = packAnims[name]
     if (!url || !available(name)) return false
+    naturalPlaying = false
+    const replay = video.dataset.anim === name && video.src === url && !video.error
+    if (!replay && cropDone) holdFrame()
+    clearTimeout(idleTimer)
     clearTimeout(moveTimer)
     clearTimeout(recoveryTimer)
     currentAnim = name
@@ -311,7 +367,7 @@
       afterAnim()
     }
     // 同一段重播（菜单又点了一次同一动作）：回开头即可，不必重新拉流
-    if (video.dataset.anim === name && video.src === url && !video.error) { try { video.currentTime = 0 } catch {} }
+    if (replay) { try { video.currentTime = 0 } catch {} }
     else { video.dataset.anim = name; video.src = url }
     // play() 在快速换源时会以 AbortError 拒绝，那不是素材坏了：交给 onerror 判断
     video.play().catch(() => {})
@@ -323,17 +379,45 @@
     playAnim(name, null, 'idle') // 播完走 afterAnim：autoIdle 才继续接，否则停在这一段末尾回静态
   }
   let idleTimer = null
-  // 动画节奏倍率：声明与 __setAnimRate 见文件开头（2026-11-07 参数化契约块），此处只消费——
-  // 1.0.15 曾在此重复 `let animRate` 引发 SyntaxError 整页挂掉（桌宠全透明不显示），已删。
+  const life = window.PetLife?.createLife()
+  let lifeEnabled = false, lifePaused = false, localHover = false
+  let firstNatural = true, naturalPlaying = false, lastInteraction = Date.now()
+  function canRest() {
+    return !dragging && !moving && !workState && !lifePaused && (!currentAnim || currentKind === 'idle')
+  }
+  function playNaturalIdle(now = Date.now(), quietFor = now - lastInteraction, first = firstNatural) {
+    if (!life || !lifeEnabled || !canRest() || autoIdle) return false
+    const id = labelId(life.idle({ now, quietFor, first, available: hasLabel }))
+    if (!id) return false
+    firstNatural = false
+    naturalPlaying = playAnim(id, null, 'idle')
+    return naturalPlaying
+  }
   function scheduleIdle() {
     clearTimeout(idleTimer)
-    if (!autoIdle) return // 自动轮播关着：不排下一段（动作全交给 AI 行为 / 说话 / 点击）
-    if (!hasAnims()) return
-    const pace = Math.min(2, Math.max(0.5, Number(animRate) || 1)) // 坏值回落 1，与服务端口径一致
+    idleTimer = null
+    if (!hasAnims() || currentAnim) return
+    if (!autoIdle && (!life || !lifeEnabled || !canRest())) return
     idleTimer = setTimeout(() => {
       idleTimer = null
-      if (!currentAnim) playIdle() // 真没在播才起 idle；在播的那段结束后自己会接力
-    }, (6000 + Math.random() * 8000) / pace)
+      if (currentAnim) return
+      if (autoIdle) playIdle()
+      else if (!playNaturalIdle()) scheduleIdle()
+    }, autoIdle ? (6000 + Math.random() * 8000) / animRate : life.delay(animRate))
+  }
+  window.__setLife = ({ enabled, paused, hover = true }) => {
+    if (lifeEnabled === enabled && lifePaused === paused && localHover === hover) return
+    if (lifePaused !== paused) lastInteraction = Date.now()
+    lifeEnabled = enabled
+    lifePaused = paused
+    localHover = hover
+    cancelHover()
+    // 不打断主动点播、聊天或点击。已经开始的自然待机在进入专注时回到呼吸。
+    if (naturalPlaying && (paused || !enabled)) {
+      naturalPlaying = false
+      if (currentAnim && currentAnim !== labelId('待机呼吸休闲')) playStill()
+    }
+    scheduleIdle()
   }
   // 主进程/调试用：恢复自动轮播 / 单播一段 idle 池动画（AI 的 idle_anim 动作走这条）
   // （__setAnimRate 的定义也在文件开头块里，1.0.15 曾在此重复定义，已删）
@@ -347,7 +431,7 @@
   window.__chatReaction = id => {
     if (dragging || moving || !Object.hasOwn(packAnims, id) || !available(id)) return false
     if (currentAnim && !['idle', 'work', 'chat'].includes(currentKind)) return false
-    clearTimeout(idleTimer)
+    lastInteraction = Date.now()
     return playAnim(id, null, 'chat')
   }
 
@@ -434,13 +518,14 @@
 
   // ---------- 窗口贴合内容（修「空白区域过大」）----------
   // 窗口固定 430 高时，气泡区 ~166px 平时全透明却真占着屏幕（截图/共享/任务栏预览都露馅）。
-  // 规矩：气泡收起 → 上报 264（16 底距 + 240 素材 + 8 顶距）；气泡弹出 → 等一帧布局稳定后
-  // 量气泡实际高度再上报（264 + 12 缝 + 气泡高 + 8 顶距，上限 430）。主进程按倍率换算并钉住底边。
+  // 角色和气泡共用顶部空间，取所需的最大值。主进程按倍率换算并钉住底边。
   const REST_H = 16 + 240 + 8
+  let topPadding = 0
   const BUBBLE_MAX_H = 154 // 与 CSS 六行截断一致，防实测异常值顶爆上限（主进程还会再夹一次）
   function refitWindow() {
     const bh = bubble.classList.contains('show') ? Math.min(BUBBLE_MAX_H, bubble.offsetHeight) : 0
-    window.petBridge && window.petBridge.fitWindow(bh ? REST_H + 12 + bh + 8 : REST_H)
+    const extra = Math.max(topPadding, bh ? 12 + bh + 8 : 0)
+    window.petBridge?.fitWindow(REST_H + extra, bh ? 0 : topPadding)
   }
   // 贴边时可能有一部分透明窗体在屏幕外。只移动或收窄气泡，角色留在原处。
   window.petBridge?.onBubbleArea?.((left, right) => {
@@ -472,14 +557,22 @@
     }
     requestAnimationFrame(tick)
   }
+  window.__landReaction = speed => {
+    if (!(speed >= 1000) || !canRest()) return false
+    const id = labelId('被吓一跳') || labelId('点击回应-害羞惊讶')
+    return id ? playAnim(id, null, 'land') : false
+  }
   window.__onThrowEnd = () => { scheduleIdle() }
 
   // ---------- 单击互动 / 菜单点播：click 池随机 或 指名强制插播 ----------
-  window.__playClick = () => {
-    if (dragging) return false // 拖拽中不播
-    if (currentAnim && currentKind !== 'idle') return false // 说话/点播动画播放中不打断（idle 可以被打断）
-    clearTimeout(idleTimer)
-    const name = pickFrom('click')
+  window.__playClick = (zone, hover = false) => {
+    if (dragging || moving || workState) return false
+    // 只有新的直接点击可接续上一次点击。说话、点播和聊天动作照常播完。
+    if (currentAnim && currentKind !== 'idle' && !(zone && !hover && currentKind === 'click')) return false
+    const now = Date.now()
+    const response = zone && life && labelId(life.touch({ zone, hover, now, available: hasLabel }))
+    const name = response || (hover ? '' : pickFrom('click'))
+    if (name && !hover) lastInteraction = now
     return name ? playAnim(name, null, 'click') : false
   }
   // 右键「动作」子菜单点播：任意已知动画强制插播，播完接回 idle（绝不留在最后一帧）
@@ -510,7 +603,7 @@
     const st = String(state || '')
     if (workState === st) return true
     workState = st
-    if (currentKind === 'move' || currentKind === 'menu' || currentKind === 'chat') return true
+    if (['move', 'menu', 'chat', 'drag'].includes(currentKind)) return true
     if (st && playWork()) return true
     if (currentKind === 'work') afterAnim()
     return !st
@@ -528,6 +621,28 @@
   // dragEnd(isClick)。挪窗、轨迹采样、初速估算、甩抛积分全部在主进程（见 main.js pet:drag-*）。
   // 保留的教训：高回报率鼠标下 pointermove 一秒几百上千次，必须按 rAF 合并再发 IPC。
   let dragging = null // { start:{x,y}, moved, pinchTimer, pinched, holdEl }
+  function touchZone(e) {
+    const rect = stage.getBoundingClientRect()
+    const box = silhouette || { top: 0, left: 0, width: rect.width }
+    const x = e.clientX - rect.left - box.left
+    const y = (e.clientY - rect.top - box.top) / (rect.height - box.top)
+    if (x < 0 || x > box.width || y < 0 || y > 1) return ''
+    return y < .36 ? 'head' : y < .61 ? 'face' : 'body'
+  }
+  let hoverTimer = null, nextHover = 0
+  function cancelHover() { clearTimeout(hoverTimer); hoverTimer = null }
+  stage.addEventListener('pointerleave', cancelHover)
+  function hoverHead(e) {
+    if (!lifeEnabled || !localHover || !canRest() || Date.now() < nextHover || touchZone(e) !== 'head') {
+      cancelHover()
+      return
+    }
+    if (hoverTimer) return
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null
+      if (canRest() && window.__playClick('head', true)) nextHover = Date.now() + 30_000
+    }, 1800)
+  }
   /** 按住微捏的收尾：移除 .hold-squash（endDrag / pointercancel 共用）。 */
   const releaseHold = () => {
     if (!dragging?.holdEl) return
@@ -541,7 +656,10 @@
   stage.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return
     window.petBridge && window.petBridge.stopThrow() // 旧教训：中途按住必须先停飞行循环，否则松手不满足抛掷条件会挂半空（主进程 drag-start 里也会再停一次，双保险）
-    dragging = { start: { x: e.clientX, y: e.clientY }, moved: false, pinchTimer: null, pinched: false }
+    cancelHover()
+    clearTimeout(idleTimer)
+    lastInteraction = Date.now()
+    dragging = { start: { x: e.clientX, y: e.clientY }, zone: touchZone(e), moved: false, pinchTimer: null, pinched: false }
     stage.classList.add('dragging')
     try { stage.setPointerCapture(e.pointerId) } catch {}
     window.petBridge && window.petBridge.dragStart()
@@ -581,27 +699,43 @@
     dragging.moved = true
     dragging.holdEl.classList.remove('pinched')
     if (dragging.pinchTimer) { clearTimeout(dragging.pinchTimer); dragging.pinchTimer = null }
+    squashToken++
+    dragging.holdEl.style.transform = ''
+    dragging.holdEl.classList.remove('squashing')
+    const lift = labelId('被鼠标拖拽悬空反馈')
+    if (lift && (!currentAnim || ['idle', 'click', 'move', 'land'].includes(currentKind))) {
+      playAnim(lift, () => { if (!dragging) afterAnim() }, 'drag')
+    }
   }
+  // 长拖时只循环悬空段，避免人在空中时动画自己落地。短片保持末帧。
+  video.addEventListener('timeupdate', () => {
+    if (currentKind === 'drag' && dragging && video.duration >= 9 && video.currentTime >= 7.5) video.currentTime = 1.25
+  })
   window.petBridge?.onDragged?.(markDragged)
   stage.addEventListener('pointermove', (e) => {
-    if (!dragging) return
+    if (!dragging) return hoverHead(e)
     if (Math.hypot(e.clientX - dragging.start.x, e.clientY - dragging.start.y) >= PINCH_MOVE_PX) {
       markDragged()
     }
     if (!moveFlushQueued) { moveFlushQueued = true; requestAnimationFrame(flushMove) }
   })
+  function finishHold() {
+    clearTimeout(dragging.pinchTimer)
+    stopKeepalive()
+    releaseHold()
+    dragging = null
+    stage.classList.remove('dragging')
+    if (currentKind === 'drag') afterAnim()
+    else scheduleIdle()
+  }
   const endDrag = (e) => {
     if (!dragging) return
     const d = dragging
-    if (d.pinchTimer) { clearTimeout(d.pinchTimer); d.pinchTimer = null }
-    stopKeepalive()
-    releaseHold() // 松手：解除按住微捏（甩抛/落地挤压随后由主进程 __squash 照常接管）
-    dragging = null
-    stage.classList.remove('dragging')
+    finishHold()
     const isClick = !d.moved && !d.pinched && Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 6
     if (isClick) {
       // 原地轻点：单击互动照旧；原地掉落由主进程 drag-end 统一处理（等价旧 drop()，受 releaseLand 门控）
-      window.__playClick && window.__playClick()
+      window.__playClick(d.zone)
       window.petBridge && window.petBridge.reportClick && window.petBridge.reportClick()
     }
     // 甩抛 / 温柔放下 / 原地掉落全在主进程按 DIP 轨迹决定；releaseLand 关 → 停在哪就在哪
@@ -610,11 +744,7 @@
   stage.addEventListener('pointerup', endDrag)
   stage.addEventListener('pointercancel', () => {
     if (!dragging) return
-    if (dragging.pinchTimer) { clearTimeout(dragging.pinchTimer); dragging.pinchTimer = null }
-    stopKeepalive()
-    releaseHold()
-    dragging = null
-    stage.classList.remove('dragging')
+    finishHold()
     window.petBridge && window.petBridge.dragEnd(false) // 取消按普通松手收尾（主进程兜底原地掉落）
   })
 
