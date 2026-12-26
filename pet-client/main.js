@@ -13,7 +13,8 @@
 //   · 窗口：置顶、透明无边框、主进程权威拖拽（pet:drag-start/move/end，2026-11-07）+ 甩抛（physics.js，P3）、托盘退出、单实例锁。
 
 const path = require('node:path')
-const desktopLink = require('./desktop-link.cjs').takeDesktopLink(process, path.join(__dirname, '..'))
+const { takeDesktopLink, readVoiceEnabled, setVoiceEnabled } = require('./desktop-link.cjs')
+const desktopLink = takeDesktopLink(process, path.join(__dirname, '..'))
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut, shell, session } = require('electron')
 const activeInstance = app.requestSingleInstanceLock() && (!desktopLink || desktopLink.isAlive())
 if (!activeInstance) app.quit() // 第二个实例或启动途中 DSH 已退出，不记录“手动停止”。
@@ -250,16 +251,7 @@ async function refreshConfig() {
         blurHide: c.blurHide !== false,
       }
       applyChatHotkey()
-      // 语音对讲配置（服务端 /config 的 voiceTalk 段 + 顶层 voiceHotkey，见 VOICE-TALK-DESIGN.md §3）。
-      // 与 chatCfg 同路径：面板改键后 8 秒轮询内跟上来，不用重启桌宠。
-      const vt = (cfg.voiceTalk && typeof cfg.voiceTalk === 'object') ? cfg.voiceTalk : {}
-      voiceTalkCfg = {
-        enabled: vt.enabled !== false,
-        hotkey: String(vt.hotkey || cfg.voiceHotkey || '').trim() || 'Alt+Space',
-        micDeviceId: String(vt.micDeviceId || '').trim(),
-        speakerDeviceId: String(vt.speakerDeviceId || '').trim(),
-      }
-      applyVoiceTalkHotkey()
+      updateVoiceConfig(cfg)
       if (changed || !win.__packPushed) { win.__packPushed = true; pushPackToRenderer() }
       // 干活状态：/config 也带当前档位（客户端重启/漏事件时靠它对一次，不弹提示、不再提醒）
       if ((cfg.work?.state || '') !== lastWorkState) {
@@ -273,7 +265,7 @@ async function refreshConfig() {
 const BUBBLE_TAG = { test: '碎碎念', whisper: '碎碎念' }
 async function showBubble(text, mood, modality, anim, playbackId, purpose, tagOverride, emotionProfile, big) {
   if (!win) return
-  const secs = Math.min(30, Math.max(6.5, 4.5 + String(text).length * 0.11))
+  const secs = purpose === 'voiceRecording' ? 12 : Math.min(30, Math.max(6.5, 4.5 + String(text).length * 0.11))
   // 标签：菜单「碎碎念」/ 定时碎碎念 / 干活结束各有各的标签，别都标成「主动来找你」
   const tag = tagOverride || BUBBLE_TAG[purpose] || ''
   const emo = emotionProfile && typeof emotionProfile === 'object' ? { valence: emotionProfile.valence ?? 0, arousal: emotionProfile.arousal ?? 0.4 } : null
@@ -360,17 +352,8 @@ async function pollLoop() {
       for (const e of data.events || []) {
         if (e.type === 'pack') { pack = null; win.__packPushed = false; refreshConfig(); continue }
         if (e.type === 'work') { if (!firstBoot) applyWork(e); continue }
-        // 服务端 voiceTalk 状态事件（listening/thinking/speaking/idle）：切桌宠气泡/动作，无窗无挂断 UI。
-        // 去重：本地状态机已经在播同一状态时不要再弹一次（同一个气泡会闪一下 + 回执重复）；
-        // 只有服务端报的状态与最近一次本地状态不同、或本地这一轮已结束时才补位显示。
-        if (e.type === 'voiceTalk') {
-          const st = String((e && e.state) || '')
-          if (voiceTalkBusy && st === voiceTalkLastState) continue // 本地同状态已显示：吞掉
-          if (!voiceTalkBusy && st === 'idle') continue            // 空闲 idle 无需弹/清（本地 done 已收）
-          voiceTalkLastState = st
-          voiceTalkBubble(st)
-          continue
-        }
+        // 服务端的 listening 发生在录音提交之后，延迟事件不代表本机麦克风状态。
+        if (e.type === 'voiceTalk') continue
         if (e.type === 'behavior' && !firstBoot) { handleBehavior(e).catch((err) => console.error('行为动作执行失败：', err && err.stack ? err.stack : err)); continue } // 下发层：行为动作单
         if (e.type === 'proactive' && String(e.text || '').trim() && !firstBoot) {
           await showBubble(e.text, e.mood, e.modality, e.anim, e.playbackId, e.purpose, '', e.emotionProfile)
@@ -2148,6 +2131,7 @@ ipcMain.on('pet:menu', () => {
   // ⚠ 若要恢复：重建 BEHAVIOR_MENU（action 名与服务端 BEHAVIOR_ACTIONS 对齐）+ 模板里插回。
   const menu = Menu.buildFromTemplate([
     { label: '碎碎念', click: whisper },
+    ...voiceMenuItems(),
     ...(chatCfg.enabled ? [{ label: chatWinAlive() ? '关闭对话框' : '打开对话框', click: toggleChat }] : []), // 与快捷键等效
     { label: houseAlive() ? '到屋外玩' : '回小屋', click: toggleHouse },
     { label: '回到初始位置', click: goHome },
@@ -2281,177 +2265,198 @@ ipcMain.on('pet:chat:send', async (_e, text) => {
 })
 
 
-// ---------- 免界面语音对讲（voice-talk）：全局热键 toggle + 隐藏录音窗 + 系统外放 ----------
-// 设计权威：docs/VOICE-TALK-DESIGN.md。无窗、无呼叫/挂断 UI、绝不 alwaysOnTop 的可见卡死窗。
-// 流程：热键 #1 → 隐藏窗 getUserMedia + MediaRecorder 开始（气泡"在听"）；
-//       热键 #2 → 停止 → base64 wav → POST /voice/talk { audio } → 播放（气泡"在想/在说"）。
-// 所有环节都有超时与失败恢复，任何一步失败后热键都能再次触发（绝不卡死、绝不 AppHangTransient）。
-let voiceTalkCfg = { enabled: true, hotkey: 'Alt+Space', micDeviceId: '', speakerDeviceId: '' }
-let voiceTalkReg = ''          // 当前已注册的全局对讲热键（'' = 未注册）
-let voiceTalkWarnedAt = 0      // 占用提醒防抖：5 分钟内只气泡提醒一次
-let voiceTalkWin = null        // 隐藏录音窗（show:false，永不显示）
-let voiceTalkReady = false     // 隐藏窗 did-finish-load 就绪
-let voiceTalkBusy = false      // 一轮对讲正在处理中（录音/请求/播放期间不重复 toggle）
-let voiceTalkRecording = false // 是否正在录音（隐藏窗侧权威，这里只记状态供气泡用）
-/** 隐藏录音窗是否存活。 */
-const voiceTalkWinAlive = () => Boolean(voiceTalkWin && !voiceTalkWin.isDestroyed())
-/** 确保隐藏录音窗存在（只在首次触发时惰性创建，不占可见窗口）。 */
-function ensureVoiceTalkWin() {
-  if (voiceTalkWinAlive()) return voiceTalkWin
-  voiceTalkReady = false
-  voiceTalkWin = new BrowserWindow({
-    width: 1, height: 1, show: false, frame: false, resizable: false,
-    skipTaskbar: true, transparent: true,
-    // backgroundThrottling:false —— 隐藏窗也不能被后台节流，否则 MediaRecorder/onstop 可能被饿死。
-    // nodeIntegration 直连 ipcRenderer（与 chat.html/house.html 同款，本地页无远程内容）。
-    webPreferences: { nodeIntegration: true, contextIsolation: false, spellcheck: false, backgroundThrottling: false },
-  })
-  voiceTalkWin.loadFile(path.join(__dirname, 'voice-talk.html')).catch((err) => {
-    console.error('语音对讲隐藏窗加载失败：', err && err.message ? err.message : err)
-    voiceTalkReady = false
-    voiceTalkBusy = false
-  })
-  voiceTalkWin.webContents.on('did-finish-load', () => {
-    voiceTalkReady = true
-    pushVoiceTalkCfg()
-  })
-  voiceTalkWin.webContents.on('render-process-gone', (_e, d) => {
-    voiceTalkReady = false
-    voiceTalkBusy = false
-    voiceTalkRecording = false
-    if (d && d.reason !== 'clean-exit' && d.reason !== 'exited') {
-      debugIconLog({ kind: 'voice-talk-render-gone', reason: d.reason, exitCode: d.exitCode })
-    }
-  })
-  voiceTalkWin.on('closed', () => { voiceTalkWin = null; voiceTalkReady = false; voiceTalkBusy = false; voiceTalkRecording = false })
-  return voiceTalkWin
+// ---------- 语音对讲：快捷键待命不占麦，每次用户启动一轮才创建隐藏窗 ----------
+const voiceDir = path.dirname(HOST_FILE)
+let voiceLocalEnabled = readVoiceEnabled(voiceDir)
+let voiceTalkCfg = { enabled: false, hotkey: '' }
+let voiceTalkReg = ''
+let voiceTalkWarnedAt = 0
+let voiceTalkLastPress = 0
+let voiceTurn = null
+
+function updateVoiceConfig(cfg) {
+  const vt = cfg.voiceTalk || {}
+  const hotkey = String(vt.hotkey ?? cfg.voiceHotkey ?? 'Alt+Space').trim()
+  const enabled = vt.enabled !== false && Boolean(hotkey)
+  const changed = enabled !== voiceTalkCfg.enabled || hotkey !== voiceTalkCfg.hotkey
+  voiceTalkCfg = {
+    enabled, hotkey,
+    micDeviceId: String(vt.micDeviceId || '').trim(),
+    speakerDeviceId: String(vt.speakerDeviceId || '').trim(),
+  }
+  // 用户在本机关闭后，轮询、插件重载和桌宠重启都不能重新打开。
+  if (changed && voiceTurn) stopVoiceTurn(voiceTurn, '语音设置已更改，本次对讲已取消')
+  applyVoiceTalkHotkey()
+  if (changed) applyTrayMenu()
 }
-/** 把服务端的对讲配置推给隐藏窗（token 不出主进程；请求由主进程代理）。 */
-function pushVoiceTalkCfg() {
-  if (!voiceTalkWinAlive() || !voiceTalkReady) return
-  voiceTalkWin.webContents.executeJavaScript(
-    `window.__voiceCfg && window.__voiceCfg(${JSON.stringify(voiceTalkCfg)})`).catch(() => {})
+
+function voiceNotice(text, purpose = 'whisper') {
+  showBubble(text, '', 'text', '', '', purpose, '语音对讲')
 }
-/** 全局对讲热键注册/注销：与 applyChatHotkey 同款——先注销旧键再注册新键，占用失败提示一次。 */
+
+function setLocalVoice(enabled) {
+  let saved = true
+  try { setVoiceEnabled(voiceDir, enabled) } catch {
+    if (enabled) return voiceNotice('无法保存设置，语音对讲仍关闭')
+    saved = false
+  }
+  voiceLocalEnabled = enabled
+  if (!enabled && voiceTurn) stopVoiceTurn(voiceTurn)
+  applyVoiceTalkHotkey()
+  applyTrayMenu()
+  if (!saved) voiceNotice('本次已关闭，设置保存失败，重启后请再检查')
+  else if (!enabled) voiceNotice('语音对讲已关闭')
+  else if (voiceTalkReg) voiceNotice('按 ' + voiceTalkReg + ' 开始录音')
+}
+
+function voiceMenuItems() {
+  if (!voiceTalkCfg.enabled) return [{ label: '语音对讲（请在面板设置热键）', enabled: false }]
+  const items = []
+  const turn = voiceTurn
+  if (turn) items.push({ label: '取消本次对讲', click: () => stopVoiceTurn(turn, '本次对讲已取消') })
+  const enabled = voiceLocalEnabled
+  items.push({ label: enabled ? '关闭语音对讲' : '开启语音对讲', click: () => setLocalVoice(!enabled) })
+  return items
+}
+
 function applyVoiceTalkHotkey() {
-  const want = voiceTalkCfg.enabled && voiceTalkCfg.hotkey ? voiceTalkCfg.hotkey : ''
+  const want = voiceLocalEnabled && voiceTalkCfg.enabled ? voiceTalkCfg.hotkey : ''
   if (want === voiceTalkReg) return
-  if (voiceTalkReg) { try { globalShortcut.unregister(voiceTalkReg) } catch {} ; voiceTalkReg = '' }
+  if (voiceTalkReg) {
+    try { globalShortcut.unregister(voiceTalkReg) } catch {}
+    voiceTalkReg = ''
+  }
   if (!want) return
-  let ok = false
-  try { ok = globalShortcut.register(want, toggleVoiceTalk) } catch { ok = false }
-  if (ok) {
-    voiceTalkReg = want
-  } else {
-    if (Date.now() - voiceTalkWarnedAt > 5 * 60_000) {
-      voiceTalkWarnedAt = Date.now()
-      showBubble(`语音对讲热键 ${want} 被别的程序占用了（可在面板换一个）`, '', 'text', '', '', 'behavior', '语音对讲')
+  try {
+    if (globalShortcut.register(want, toggleVoiceTalk)) {
+      voiceTalkReg = want
+      return
     }
+  } catch {}
+  if (Date.now() - voiceTalkWarnedAt > 5 * 60_000) {
+    voiceTalkWarnedAt = Date.now()
+    voiceNotice('语音对讲热键 ' + want + ' 无法注册，请在面板换一个')
   }
 }
-let voiceTalkLastState = ''    // 最近一次显示过的对讲状态（服务端事件去重）
-/** 桌面极简状态气泡（在听/在想/在说/出错），走现有 showBubble 通道，无窗无挂断 UI。 */
-function voiceTalkBubble(state) {
-  voiceTalkLastState = String(state || '')
-  const map = {
-    listening: '🎤 在听…', thinking: '🤔 在想…', speaking: '🔊 在说…',
-    idle: '', error: '语音对讲出了点问题，再按一下热键试试',
-  }
-  const text = map[state]
-  if (text) showBubble(text, '', 'text', '', '', 'whisper', '语音对讲')
-  else hideBubble()
+
+// 每轮独立的 webContents。先使该轮失效，再中断网络、释放录音和播放，迟到的 IPC 不能操作下一轮。
+function stopVoiceTurn(turn, message) {
+  if (!turn || voiceTurn !== turn) return
+  voiceTurn = null
+  clearTimeout(turn.guard)
+  turn.request?.controller.abort()
+  if (!turn.win.isDestroyed()) turn.win.destroy()
+  applyTrayMenu()
+  if (message) voiceNotice(message)
+  else if (turn.state !== 'error') hideBubble()
 }
-let voiceTalkGuard = null       // 活动看门狗：70s 没收到隐藏窗任何状态回报才强制收尾（防渲染层卡死）
-const VOICE_WATCHDOG_MS = 70_000 // > 网络 30s + 播放 15s 的最坏等待，保证合法一轮不被误杀
-let voiceTalkLastPress = 0      // 热键防抖：200ms 内重复事件只认一次（操作系统可能连发）
-/** 看门狗：任何状态回报都续一次（＝渲染层还活着）；50s 完全静默才强制收尾。
- *  不用"整轮固定 45s"是因为合法一轮最长可达 8s 取麦 + 60s 录音 + 30s 网络 + 15s 播放。 */
-function armVoiceWatchdog() {
-  if (voiceTalkGuard) clearTimeout(voiceTalkGuard)
-  voiceTalkGuard = setTimeout(() => {
-    if (voiceTalkWinAlive()) voiceTalkWin.webContents.executeJavaScript('window.__voiceStop && window.__voiceStop()').catch(() => {})
-    voiceTalkBusy = false
-    voiceTalkRecording = false
-    voiceTalkGuard = null
-  }, VOICE_WATCHDOG_MS)
+
+function armVoiceWatchdog(turn) {
+  clearTimeout(turn.guard)
+  turn.guard = setTimeout(() => stopVoiceTurn(turn, '语音对讲超时，已停止'), 70_000)
 }
-/** 热键 toggle：第 1 下开始录音，第 2 下停止并送出。
- *  注意：不能在 main 侧用"一轮未结束就忽略"的 busy 锁——第 2 下必须能穿透到隐藏窗才能停止录音；
- *  重入保护放在渲染层的 phase 状态机里（只在 thinking/speaking 时吞掉重复按键）。 */
+
 function toggleVoiceTalk() {
-  if (!voiceTalkCfg.enabled) return
+  if (!voiceLocalEnabled || !voiceTalkCfg.enabled) return
   const now = Date.now()
-  if (now - voiceTalkLastPress < 200) return // 防连发（不影响正常的"按一下→再按一下"）
+  if (now - voiceTalkLastPress < 200) return
   voiceTalkLastPress = now
-  const w = ensureVoiceTalkWin()
-  if (!voiceTalkWinAlive()) { voiceTalkBubble('error'); return }
-  // 窗口还没加载完（首次触发极短窗口期）：此时不录音，提示用户再按一下（绝不阻塞等待）
-  if (!voiceTalkReady) { voiceTalkBubble('error'); return }
-  // 权限闸：在渲染层调 getUserMedia 之前先打开（permission handler 检查这个 flag），
-  // 整轮结束（voice:done / 出错 / 兜底超时）再关——只对本隐藏窗、只在录音周期内放行 media。
-  voiceTalkRecording = true
-  armVoiceWatchdog()
-  w.webContents.executeJavaScript('window.__voiceToggle && window.__voiceToggle()').catch(() => {
-    voiceTalkBusy = false
-    voiceTalkRecording = false
-    if (voiceTalkGuard) { clearTimeout(voiceTalkGuard); voiceTalkGuard = null }
-    voiceTalkBubble('error')
-  })
+  const active = voiceTurn
+  if (active) {
+    if (active.state !== 'listening') return stopVoiceTurn(active, '本次对讲已取消')
+    active.state = 'sending'
+    active.confirmed = true
+    active.mic = false
+    active.win.webContents.executeJavaScript('window.__voiceToggle()')
+      .catch(() => stopVoiceTurn(active, '录音未能提交，请重试'))
+    return
+  }
+  let w
+  try {
+    w = new BrowserWindow({
+      width: 1, height: 1, show: false, frame: false, resizable: false, skipTaskbar: true,
+      webPreferences: { nodeIntegration: true, contextIsolation: false, spellcheck: false, backgroundThrottling: false },
+    })
+  } catch { return voiceNotice('无法启动录音窗，请重试') }
+  const turn = voiceTurn = { win: w, state: 'preparing', mic: false }
+  armVoiceWatchdog(turn)
+  applyTrayMenu()
+  voiceNotice('正在检查语音识别，再按一次可取消')
+  const failed = () => stopVoiceTurn(turn, '录音窗启动失败或已退出，请重试')
+  w.once('closed', failed)
+  w.webContents.once('render-process-gone', failed)
+  // loadFile 成功后再执行第一次按键，取消期间不放行任何新请求。
+  w.loadFile(path.join(__dirname, 'voice-talk.html')).then(() => {
+    if (voiceTurn !== turn) return
+    return w.webContents.executeJavaScript(`window.__voiceCfg(${JSON.stringify(voiceTalkCfg)});window.__voiceToggle()`)
+  }).catch(failed)
 }
-// 隐藏窗状态回报：listening/thinking/speaking/idle/error（同步桌宠气泡，不改变 busy 锁）
-ipcMain.on('voice:state', (_e, state) => {
-  const s = String(state || '')
-  armVoiceWatchdog() // 活体信号：渲染层还在推进状态，续一次看门狗
-  if (s === 'listening' || s === 'thinking' || s === 'speaking') voiceTalkBusy = true
-  if (s === 'listening') voiceTalkRecording = true
-  if (s === 'idle' || s === 'error') { voiceTalkBusy = false; voiceTalkRecording = false }
-  if (s === 'error') return // 具体原因由 voice:message 带人话文案显示
-  voiceTalkBubble(s)
+
+function voiceSender(sender) {
+  return voiceTurn && !voiceTurn.win.isDestroyed() && voiceTurn.win.webContents === sender ? voiceTurn : null
+}
+
+function canUseMic(wc, permission, details) {
+  if (!voiceSender(wc)?.mic || (permission !== 'media' && permission !== 'audioCapture')) return false
+  return details?.mediaType !== 'video' && !details?.mediaTypes?.includes('video')
+}
+
+ipcMain.on('voice:state', (e, state) => {
+  const turn = voiceSender(e.sender)
+  if (!turn) return
+  if (state === 'listening' && !turn.mic) return
+  if (state !== 'listening') turn.mic = false
+  turn.state = state
+  armVoiceWatchdog(turn)
+  if (state === 'listening') voiceNotice('🎤 正在听，再按 ' + voiceTalkReg + ' 发送', 'voiceRecording')
+  if (state === 'thinking') voiceNotice('录音已结束，正在处理…')
+  if (state === 'speaking') voiceNotice('🔊 正在回答…')
 })
-// 带具体原因的错误气泡（麦克风被占用/权限/网络/识别没配好等）
-ipcMain.on('voice:message', (_e, text) => {
-  showBubble(String(text || '语音对讲出了点问题，再按一下热键试试'), '', 'text', '', '', 'whisper', '语音对讲')
+ipcMain.on('voice:message', (e, text) => {
+  if (voiceSender(e.sender)) voiceNotice(String(text || '语音对讲出了点问题，请重试'))
 })
-// 一轮结束（成功/失败都发）：解锁热键，清掉兜底定时器。error 时 bubble 已由 voice:state 显示。
-ipcMain.on('voice:done', () => {
-  voiceTalkBusy = false
-  voiceTalkRecording = false
-  if (voiceTalkGuard) { clearTimeout(voiceTalkGuard); voiceTalkGuard = null }
+ipcMain.on('voice:done', e => stopVoiceTurn(voiceSender(e.sender)))
+ipcMain.on('voice:cancel', (e, id) => {
+  const req = voiceSender(e.sender)?.request
+  if (req && req.id === id) req.controller.abort()
 })
-// 服务端请求代理（隐藏窗 invoke）：只放行 /voice/talk 单轮路由，token 不出主进程。
-// 30 秒超时（含在隐藏窗侧的另一层超时保护），4xx/5xx 的 JSON body 原样回传（中文错误码不丢）。
-ipcMain.handle('voice:request', async (_e, opts) => {
-  const o = opts || {}
-  const p = String(o.path || '')
-  if (p !== '/voice/talk' && p !== '/voice/talk/config') return { ok: false, error: 'bad-path' }
+
+// 只允许当前隐藏窗访问这两个路由，令牌不出主进程。通过预检后才放行该轮的麦克风。
+ipcMain.handle('voice:request', async (e, opts) => {
+  const turn = voiceSender(e.sender)
+  const { path: p, requestId: id, body } = opts || {}
+  const isGet = p === '/voice/talk/config'
+  if (!turn || turn.request || !Number.isSafeInteger(id) ||
+      !(isGet ? turn.state === 'preparing' && !turn.mic
+        : p === '/voice/talk' && turn.confirmed && turn.state === 'thinking' && !turn.sent)) {
+    return { ok: false, error: 'invalid-voice-request' }
+  }
   const host = readHost()
   if (!host) return { ok: false, error: 'host-not-ready', message: '桌宠还没连上插件，稍等一下再试' }
+  if (!isGet) turn.sent = true
+  const controller = new AbortController()
+  turn.request = { id, controller }
   try {
-    const isGet = p.endsWith('/config')
     const res = await fetch(`${host.baseUrl}${host.api}${p}`, {
-      method: isGet ? 'GET' : 'POST',
+      method: isGet ? 'GET' : 'POST', redirect: 'error',
       headers: { 'x-pet-token': host.token, ...(isGet ? {} : { 'content-type': 'application/json' }) },
-      body: isGet ? undefined : JSON.stringify(o.body || {}),
-      signal: AbortSignal.timeout(30_000),
+      body: isGet ? undefined : JSON.stringify(body || {}),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(isGet ? 7000 : 60_000)]),
     })
-    let data = null
-    try { data = await res.json() } catch { data = null }
+    const data = await res.json().catch(() => null)
+    if (turn !== voiceTurn || controller.signal.aborted) return { ok: false, error: 'cancelled' }
+    if (isGet && res.ok && data?.ok && data.enabled !== false && data.asrReady === true) turn.mic = true
     if (data && typeof data === 'object') return data
-    return { ok: false, error: 'http-' + res.status, message: '服务没答应（HTTP ' + res.status + '）' }
+    return { ok: false, error: 'http-' + res.status, message: '语音服务未响应（HTTP ' + res.status + '）' }
   } catch (err) {
-    const timeout = err && (err.name === 'TimeoutError' || err.name === 'AbortError')
+    const timeout = err?.name === 'TimeoutError'
     return { ok: false, error: timeout ? 'network-timeout' : 'network-error',
-      message: timeout ? '网络超时了，再按一下热键重试' : '没连上插件，检查网络后再试' }
+      message: timeout ? '语音请求超时，请重试' : '没连上桌宠插件，请检查 DSH' }
+  } finally {
+    turn.request = null
   }
 })
-// 麦克风列表上报（隐藏窗 enumerateDevices → 服务端存 micDeviceId，沿面板配置通道 /config 的 voiceTalk 段）。
-ipcMain.on('voice:mics', (_e, list) => {
-  const mics = Array.isArray(list) ? list.slice(0, 20).map((d) => ({
-    deviceId: String(d && d.deviceId || '').slice(0, 200),
-    label: String(d && d.label || '').slice(0, 120),
-  })) : []
-  apiPost('/voice/talk/mics', { mics })
-})
+app.on('will-quit', () => stopVoiceTurn(voiceTurn))
 
 // ---------- 小屋（复式场景窗：移植自 zizic04/dsh-pet-home，MIT；素材 CC BY-NC-SA 禁商用，自用） ----------
 // 与对话框同款的第二窗模式（nodeIntegration 直连 ipc，省一套 preload）：
@@ -2628,15 +2633,7 @@ function applyTrayMenu() {
   try {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示 / 隐藏', click: () => (win ? (win.isVisible() ? win.hide() : win.show()) : createWindow()) },
-      { label: voiceTalkCfg.enabled ? '关闭语音对讲' : '开启语音对讲', click: () => {
-        voiceTalkCfg.enabled = !voiceTalkCfg.enabled
-        applyVoiceTalkHotkey()
-        if (!voiceTalkCfg.enabled && voiceTalkRecording) {
-          // 关掉时若正在录音：让隐藏窗停掉并释放设备（不残留麦克风占用）
-          if (voiceTalkWinAlive()) voiceTalkWin.webContents.executeJavaScript('window.__voiceStop && window.__voiceStop()').catch(() => {})
-        }
-        applyTrayMenu()
-      } },
+      ...voiceMenuItems(),
       { label: houseAlive() ? '到屋外玩' : '回小屋', click: toggleHouse },
       ...(chatCfg.enabled ? [{ label: chatWinAlive() ? '关闭对话框' : '打开对话框', click: toggleChat }] : []),
       { label: '收起气泡', click: hideBubble },
@@ -2661,18 +2658,11 @@ app.on('second-instance', () => { if (win) { win.show(); win.focus() } })
 if (activeInstance) app.whenReady().then(() => {
   // Windows 上没设 AppUserModelID 时系统通知会被静默丢掉（完工提醒依赖它）
   try { app.setAppUserModelId('com.aurabot.pet') } catch {}
-  // ---------- 麦克风权限：只对语音对讲隐藏窗、且仅在录音期间放行 media ----------
-  // 旧版对所有窗口常驻放行 media 是能力放大（也是旧版有窗语音 UI 卡死事故的帮凶），这里收窄：
-  // 仅当 webContents 是 voiceTalkWin 且 voiceTalkRecording===true 时才回调 true，其余一律拒绝。
   try {
-    session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
-      if ((permission === 'media' || permission === 'audioCapture')
-          && voiceTalkRecording && voiceTalkWinAlive() && wc === voiceTalkWin.webContents) return callback(true)
-      callback(false)
-    })
-    session.defaultSession.setPermissionCheckHandler((wc, permission) =>
-      (permission === 'media' || permission === 'audioCapture')
-      && voiceTalkRecording && voiceTalkWinAlive() && wc === voiceTalkWin.webContents)
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) =>
+      callback(canUseMic(wc, permission, details)))
+    session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) =>
+      canUseMic(wc, permission, details))
   } catch (e) { console.error('媒体权限收窄失败（语音对讲不可用，不影响其他功能）：', e.message) }
   createWindow()
   createTray()

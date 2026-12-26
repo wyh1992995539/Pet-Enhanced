@@ -12,10 +12,12 @@
 // 用 petHooks 注入 callAsr/callTts/callRvc/asrProbe，不打真网络、不真采音。
 import { test, before, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fromPlugin, PLUGIN } from '../support/panel-fixture.mjs'
 
 let mod
 const OWNER = '10000001'
@@ -100,7 +102,8 @@ function startModule({ settings = {}, hooks = {} } = {}) {
   async function call(path, opts = {}) {
     const handler = routes.get(path.split('?')[0])
     if (!handler) return { status: 404, json: { ok: false, message: 'no route ' + path } }
-    const res = { statusCode: 200, headers: {}, raw: null, setHeader() {}, end(b) { this.raw = b } }
+    const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, raw: null, setHeader() {}, end(b) { this.raw = b } })
+    opts.onResponse?.(res)
     await handler(req(path, opts), res)
     let body = res.raw
     try { body = JSON.parse(res.raw) } catch {}
@@ -299,3 +302,140 @@ test('旧通话路由已删除：/client/call/* 均 404，/voice/talk/config 存
   assert.equal((await env.call('/voice/talk/config')).status, 200)
   assert.equal((await env.call('/voice/talk/nope')).status, 404, '子路径没注册就是 404')
 })
+
+const postRecording = { method: 'POST', json: { audio: fakeWav } }
+
+test('清空快捷键在配置、状态和对讲接口一致生效，关闭后仍须鉴权且不处理录音', async t => {
+  const asr = t.mock.fn(fakeAsr)
+  const env = startModule({ settings: { voiceHotkey: '' }, hooks: { asrProbe: asrReady, callAsr: asr } })
+  const config = (await env.call('/config')).json
+  assert.equal(config.voiceHotkey, '')
+  for (const value of [
+    config.voiceTalk, (await env.call('/voice/talk/config')).json, (await env.call('/status')).json.voiceTalk,
+    env.exports.voiceTalkConfig(), env.exports.status().voiceTalk,
+  ]) {
+    assert.equal(value.hotkey, '')
+    assert.equal(value.enabled, false)
+  }
+  assert.equal((await env.call('/voice/talk', { ...postRecording, token: '' })).status, 401)
+  assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'voice-disabled')
+  env.api.saveSettings({ voiceHotkey: '  ' })
+  assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'voice-disabled')
+  assert.equal(asr.mock.callCount(), 0)
+  assert.equal(env.thinkCalls.length, 0)
+})
+
+test('DSH 需有完整接口且已选模型可用，旧接口可无快照，探测失败不禁用快捷键', async t => {
+  const env = startModule({ settings: { voiceHotkey: 'Ctrl+K' } })
+  const http = t.mock.method(globalThis, 'fetch', async () => Response.json({ ready: false }))
+  const stt = { transcribe: fakeAsr }
+  env.api.dsh.get = key => key === 'speechToText' && stt
+  const config = async () => (await env.call('/voice/talk/config')).json
+  assert.match((await config()).asrReason, /接口不完整/)
+  stt.resolve = spec => spec
+  assert.equal((await config()).asrSource, 'dsh')
+  stt.snapshot = () => null
+  assert.match((await config()).asrReason, /无法读取/)
+  stt.snapshot = () => { throw new Error('插件加载中') }
+  const unavailable = await config()
+  assert.equal(unavailable.asrReady, false)
+  assert.equal(unavailable.hotkey, 'Ctrl+K')
+  assert.equal(unavailable.enabled, true)
+  assert.match(unavailable.asrReason, /无法读取/)
+  const provider = { id: 'fake', preparation: { phase: 'loading' } }
+  stt.snapshot = () => ({ selection: { providerId: 'other' }, providers: [provider] })
+  assert.equal((await config()).asrReady, false)
+  stt.snapshot = () => ({ selection: { providerId: 'fake' }, providers: [provider] })
+  assert.equal((await config()).asrReady, false)
+  provider.preparation.phase = 'standby'
+  assert.equal((await config()).asrReady, true)
+  provider.enabled = false
+  assert.equal((await config()).asrReady, false)
+  assert.ok(http.mock.calls.every(({ arguments: [url, opts] }) => url.endsWith('/health') && opts.method === 'GET'))
+})
+
+test('DSH 先转换为 16k 单声道 PCM16，静音或识别异常时不转发给备选地址', { skip: !PLUGIN }, async t => {
+  const wav = await fromPlugin('src/voice/wav.js')
+  const env = startModule({ hooks: { callTts: fakeTts } })
+  const http = t.mock.method(globalThis, 'fetch', async () => Response.json({ ready: true }))
+  env.api.lib = path => path === 'voice/wav.js' && wav
+  const stt = {
+    snapshot: () => ({ selection: { providerId: 'fake' }, providers: [{ id: 'fake', preparation: { phase: 'ready' } }] }),
+    resolve: t.mock.fn(async ({ audio }) => ({ input: audio })),
+    transcribe: t.mock.fn(async () => ({ transcript: ' 测试 ' })),
+  }
+  env.api.dsh.get = key => key === 'speechToText' && stt
+  env.setThinkReply('收到')
+  const audio = wav.buildWav(new Int16Array(3200).fill(400), 32000).toString('base64')
+  const send = async () => (await env.call('/voice/talk', { method: 'POST', json: { audio } })).json
+  const result = await send()
+  assert.equal(result.ok, true)
+  assert.equal(result.heard, '测试')
+  assert.equal(env.exports.status().voiceTalk.asrSource, 'dsh')
+  const [spec, signal] = stt.transcribe.mock.calls[0].arguments
+  assert.ok(signal instanceof AbortSignal)
+  assert.ok(spec.input instanceof Uint8Array)
+  const { rate, channels, bits, data } = wav.parseWav(Buffer.from(spec.input))
+  assert.deepEqual([rate, channels, bits, data.length], [16000, 1, 16, 3200])
+  assert.ok(env.thinkCalls[0].timeoutMs <= 55000)
+  stt.transcribe = async () => ({ text: ' ' })
+  assert.equal((await send()).error, 'asr-failed')
+  stt.transcribe = async () => { throw new Error('识别服务报错') }
+  assert.equal((await send()).error, 'asr-failed')
+  const broken = Buffer.from(audio, 'base64')
+  broken.writeUInt32LE(1, 24)
+  const invalid = await env.call('/voice/talk', { method: 'POST', json: { audio: broken.toString('base64') } })
+  assert.equal(invalid.json.error, 'asr-failed')
+  assert.equal(stt.resolve.mock.callCount(), 3)
+  assert.equal(env.thinkCalls.length, 1)
+  assert.equal(http.mock.callCount(), 0)
+})
+
+test('旧客户端 WebM 保留已配置的识别服务，探活和上传均禁止跳转', async t => {
+  const env = startModule({ settings: { callAsrUrl: 'http://127.0.0.1:9001/' }, hooks: { callTts: fakeTts } })
+  const http = t.mock.method(globalThis, 'fetch', async (url, opts) =>
+    opts.method === 'GET' ? Response.json({ status: 'ok' }) : Response.json({ text: '收到录音' }))
+  env.setThinkReply('好')
+  const result = await env.call('/voice/talk', postRecording)
+  assert.equal(result.json.heard, '收到录音')
+  assert.equal(env.exports.status().voiceTalk.asrSource, 'whisper')
+  assert.deepEqual(http.mock.calls.map(({ arguments: [url, opts] }) => [url, opts.method, opts.redirect]), [
+    ['http://127.0.0.1:9001/health', 'GET', 'error'],
+    ['http://127.0.0.1:9001/v1/audio/transcriptions', 'POST', 'error'],
+  ])
+  assert.equal(http.mock.calls[1].arguments[1].body.get('file').name, 'speech.webm')
+})
+
+test('模型调用和语音合成异常各自报告正确阶段', async () => {
+  const env = startModule({ hooks: { asrProbe: asrReady, callAsr: fakeAsr, callTts: () => { throw new Error('合成异常') } } })
+  env.setThinkReply('收到')
+  assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'tts-failed')
+  env.throwThink('模型异常')
+  assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'think-failed')
+})
+
+for (const reason of ['断连', '超时']) {
+  test('对讲' + reason + '后及时恢复空闲，延迟识别结果不再触发模型', async t => {
+    const entered = Promise.withResolvers()
+    const delayed = Promise.withResolvers()
+    const env = startModule({ hooks: { asrProbe: asrReady, callAsr: () => { entered.resolve(); return delayed.promise } } })
+    const cursor = (await env.call('/events?client=t1')).json.cursor
+    let response
+    if (reason === '超时') t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+    const pending = env.call('/voice/talk', { ...postRecording, onResponse: res => { response = res } })
+    await entered.promise
+    if (reason === '断连') response.emit('close')
+    else t.mock.timers.tick(55000)
+    const { json } = await pending
+    if (reason === '断连') assert.equal(json, null)
+    else {
+      assert.equal(json.error, 'asr-failed')
+      assert.match(json.message, /超时/)
+    }
+    delayed.resolve('迟到的识别结果')
+    const after = await env.call(`/events?client=t1&since=${cursor}&wait=0`)
+    assert.deepEqual(after.json.events.filter(e => e.type === 'voiceTalk').map(e => e.state), ['listening', 'idle'])
+    assert.equal(env.thinkCalls.length, 0)
+    assert.equal(response.listenerCount('close'), 0)
+  })
+}

@@ -46,9 +46,11 @@ node --test --test-timeout=30000
 
 ## 语音对讲（1.1.0）
 
-按一下热键开始听，说完再按一下发出去，她自己开口回答，声音从你的扬声器出来。没有通话窗、没有挂断按钮，桌宠只冒一条状态气泡（🎤 在听… / 🤔 在想… / 🔊 在说…）。
+轻按一次 `Alt+Space`，等「正在听」出现再说话。说完再按一次停止录音并发送，桌宠用扬声器回答。待命时不占用麦克风。按键后先检查识别服务，检查失败时不录音。
 
-为什么是 toggle 而不是按住说话：Electron 的 `globalShortcut` 只有按键按下事件，拿不到抬起，所以按住说话和「静音多少秒断句」都做不了。第一下按下 = 开始录音，第二下按下 = 停止并发送，就是这个原因。
+录音期间要丢弃本次内容，右键桌宠或托盘图标，选「取消本次对讲」。60 秒内没有确认发送也会自动丢弃。检查、等待回复或播放时，再按热键即可取消。已经发出的请求无法撤回，模型可能仍会完成计算。
+
+右键选「关闭语音对讲」会终止当前一轮并注销热键，本机偏好保存在数据目录 `pet-voice.json`，重启后仍生效。「开启语音对讲」只恢复热键。也可以在面板清空对讲热键并保存，恢复时需重新填入热键并确保本机开关已开启。
 
 服务端一轮走完 `识别（ASR）→ 她本人思考（api.think）→ 语音合成（可选变声）→ 返回音频`，全程不经过 QQ。
 
@@ -62,7 +64,7 @@ node --test --test-timeout=30000
 | `callRvc` + `callRvcVoice` | 关 / 空 | TTS 出稿后用「翻唱」模块的音色再变一次声，说话唱歌同一个声音 |
 | `callMaxChars` | `120` | 一次最多说多少字（口语要短，长了反而不像人） |
 | `callAsrUrl` | `http://127.0.0.1:8000` | 备选识别服务（本地 faster-whisper，`POST /v1/audio/transcriptions`） |
-| `callMicDeviceId` / `callSpeakerDeviceId` | 空 | 客户端枚举设备后上报，留空 = 系统默认 |
+| `callMicDeviceId` / `callSpeakerDeviceId` | 空 | 留空使用系统默认输入和输出设备 |
 | `callTalkMode` | `toggle` | 固定 toggle，只此一档（原因见上） |
 
 ### 依赖的本地服务与降级行为
@@ -71,14 +73,14 @@ node --test --test-timeout=30000
 
 | 环节 | 依赖 | 缺失/不可用时的行为 |
 | --- | --- | --- |
-| 耳朵（识别） | 优先 DSH「语音输入」插件；退路是本地 faster-whisper（`callAsrUrl`） | **前置探活**：开录前先探一次（DSH provider 是否启用，或对 `callAsrUrl` 发 `GET /health`，2 秒超时）。不可用就直接返回 `{ok:false, error:'asr-not-ready', message:'本地识别 … 连不上，请在面板配 faster-whisper 或开 DSH 语音输入'}`，客户端弹气泡，**不会让你说完才告诉你没配**。通道通了但识别不出内容 → `asr-failed`（「没听清，再说一遍？」） |
+| 耳朵（识别） | 优先 DSH「语音输入」，备选 faster-whisper（`callAsrUrl`） | 开录前检查识别服务。客户端将录音转为 16 kHz 单声道 PCM16 WAV。DSH 不可用时才探测备选地址。选定引擎后识别失败不会将录音再次转发。 |
 | 嘴（合成） | `callEngine=native` 时用插件自带的 `voice/tts.js`（锁 edge 引擎）；`sovits` 用本地 GPT-SoVITS；`voice` 用「语音」模块 | `native` 失败自动退 Windows 自带语音，**全程不需要任何外部服务**；`sovits` 连不上 → 这一轮返回 `tts-failed`（「声音没合成出来，稍后再试」）并在模块日志里记原因；`voice` 模块没开 → `「语音」模块没开着，接管引擎不可用` |
 | 变声（RVC） | 「翻唱」模块已就绪且已导入该音色 | 一律**降级为原声，不失败**：没装/没就绪 → `rvcNote:'翻唱模块没就绪，这一轮没变声（原声）'`；音色名对不上 → `rvcNote:'翻唱里没有音色「X」，这一轮没变声（原声）'`；转换抛错 → `rvcNote:'变声失败，用原声：…'` |
 | 大脑 | `api.think` | 抛错或空回复 → `think-failed`（「她一时没想好怎么答，再说一遍？」） |
 
-客户端侧同样四道保险，任何一步失败热键都能立刻再按：取麦 8 秒超时、录音 60 秒自动收口、网络请求 30 秒超时、播放 15 秒兜底。整轮结束（成功或失败）都会 `voice:done` 解锁热键，并有 70 秒活动看门狗兜底防渲染层卡死。
+客户端检查识别服务、申请麦克风各限时 8 秒。录音上限 60 秒。服务端处理限时 55 秒，主进程请求限时 60 秒。播放超时按音频时长调整。隐藏窗连续 70 秒没有状态更新时，主进程会终止本轮。
 
-麦克风权限收窄到「只对隐藏录音窗、且只在录音期间放行」——不是对所有窗口常驻放行。
+每一轮都使用独立的隐藏窗。只有当前窗口通过识别预检后才能申请麦克风，停止录音后立即释放，发送请求和播放时都不再放行麦克风。
 
 ### 接口
 
@@ -86,7 +88,7 @@ node --test --test-timeout=30000
 
 | 路由 | 说明 |
 | --- | --- |
-| `GET /aurabot/api/voice/talk/config` | 配置快照 + 实时 ASR 探活：`{ok, engine, rvc, rvcVoice, talkMode:'toggle', hotkey, micDeviceId, speakerDeviceId, asrReady, asrReason}` |
+| `GET /aurabot/api/voice/talk/config` | 配置与识别状态 `{ok, enabled, engine, rvc, rvcVoice, talkMode:'toggle', hotkey, micDeviceId, speakerDeviceId, asrReady, asrSource, asrReason}`。其中 `enabled` 表示面板是否设置热键，本机开关单独保存在客户端。 |
 | `POST /aurabot/api/voice/talk` | 一轮对讲。上行 `{ audio: <base64 wav/webm> }`（`audioB64` 仅兜底读一次）；成功回 `{ok, heard, replyText, audioB64, mime, engine, ms, rvcNote?}`，失败回 `{ok:false, error, message}` |
 
 两条都走 `x-pet-token` 鉴权。反代部署时把这两条加进放行清单即可（其余路径保持 404）。

@@ -39,7 +39,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.5',
+  version: '1.1.0-enhanced.6',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
@@ -3134,7 +3134,7 @@ export default {
     //   → 嘴：callEngine 三档（native=voice/tts.js 锁 edge 失败退 Windows；sovits=本地 GPT-SoVITS；voice=「语音」页接管）
     //   → 可选 RVC 变声（翻唱模块 convertSpeech；没就绪降级为原声）
     //   → 返回 { ok, heard, replyText, audioB64, mime, engine, rvcNote?, ms }
-    // 失败返回结构化 { ok:false, error:'asr-not-ready'|'no-audio'|'asr-failed'|'tts-failed', message }（人话）。
+    // 失败返回 { ok:false, error, message }，区分已关闭、无录音、识别未就绪和各阶段的执行失败。
     // 桌宠状态：每轮 emit('voiceTalk', { state:'listening'|'thinking'|'speaking'|'idle' }) 驱动客户端动作/气泡。
     // 底层 ASR/TTS/RVC/memory hint/think prompt 全部沿用旧通话实现（petHooks 注入点 callAsr/callTts/callRvc 保留）。
     // 临时音频一律写 api.dataDir('voice-talk-tmp')（模块源码目录禁写运行数据——会被拍快照），用完即删。
@@ -3142,6 +3142,24 @@ export default {
     const CALL_MAX_AUDIO_BYTES = 16 * 1024 * 1024 // 一段话的上限（base64 后约 21MB，够说十分钟）
     const CALL_MIME_BY_EXT = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.webm': 'audio/webm', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.aac': 'audio/aac' }
     const callSettings = () => api.settings() || {}
+    function voiceShortcut(s) {
+      const hotkey = String(s.voiceHotkey ?? 'Alt+Space').trim()
+      return { hotkey, enabled: Boolean(hotkey) }
+    }
+    // 一轮共用同一个截止时间，比客户端的请求超时短，留出回传错误的时间。
+    const TALK_TIMEOUT_MS = 55_000
+    async function talkAwait(promise, signal) {
+      let abort
+      try {
+        return await Promise.race([promise, new Promise((_, reject) => {
+          abort = () => reject(signal.reason)
+          if (signal.aborted) abort()
+          else signal.addEventListener('abort', abort, { once: true })
+        })])
+      } finally {
+        signal.removeEventListener('abort', abort)
+      }
+    }
     // 桌宠对讲状态提示：客户端据此切「在听 / 在想 / 在说 / 恢复空闲」
     const emitVoiceTalk = (state) => { try { emit('voiceTalk', { state }) } catch {} }
 
@@ -3160,33 +3178,29 @@ export default {
 
     // ---- 耳朵：优先 DSH「语音输入」插件（s0.resolve + s0.transcribe 路径），
     //      备选本地 faster-whisper（POST callAsrUrl + /v1/audio/transcriptions，multipart）。
-    //      webm / 非 PCM16 WAV 硬转不了 16k，直接走备选。测试注入 petHooks.callAsr(buf)→text，不打真网络。
-    async function callTranscribe(buf) {
+    //      旧客户端可能直接上传 WebM。选定识别引擎后，识别失败或静音不再二次转发录音。
+    const isWave = buf => buf.length > 44 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE'
+    const asrBase = () => String(callSettings().callAsrUrl || 'http://127.0.0.1:8000').trim().replace(/\/+$/, '')
+    async function callTranscribe(buf, probe, signal) {
       if (typeof petHooks.callAsr === 'function') return String((await petHooks.callAsr(buf)) || '').trim()
-      const isRiff = buf.length > 44 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE'
-      let s0 = null
-      try { s0 = api.dsh?.get?.('speechToText') || null } catch {}
-      if (s0 && typeof s0.transcribe === 'function' && typeof s0.resolve === 'function' && isRiff) {
-        try {
-          const wav16k = api.lib('voice/wav.js').toMono16k(buf) // DSH 识别只吃 16k 单声道 PCM16 WAV
-          const spec = s0.resolve({ audio: new Uint8Array(wav16k) })
-          const r = await s0.transcribe(spec, AbortSignal.timeout(120000))
-          const text = typeof r === 'string' ? r : r?.text || r?.transcript || ''
-          const t = String(text || '').trim()
-          if (t) return t
-        } catch (error) {
-          api.log.warn('DSH 语音识别没成，退本地 faster-whisper：', String(error?.message || error))
-        }
+      if (probe.source === 'dsh') {
+        const wav = api.lib('voice/wav.js')
+        const { channels, rate, data } = wav.parseWav(buf)
+        if (!data.length || !channels || channels > 32 || data.length % (channels * 2) || rate < 8000 || rate > 384000) throw new Error('WAV 格式无效')
+        const audio = new Uint8Array(wav.toMono16k(buf))
+        const spec = await probe.stt.resolve({ audio })
+        signal.throwIfAborted()
+        const r = await probe.stt.transcribe(spec, signal)
+        return String(typeof r === 'string' ? r : r?.text || r?.transcript || '').trim()
       }
-      // 备选：本地 faster-whisper（multipart）
-      const base = String(callSettings().callAsrUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '')
+      if (probe.source !== 'whisper') throw new Error('识别服务不可用')
       const fd = new FormData()
-      fd.append('file', new Blob([buf]), isRiff ? 'speech.wav' : 'speech.webm')
+      fd.append('file', new Blob([buf]), isWave(buf) ? 'speech.wav' : 'speech.webm')
       fd.append('language', 'zh')
       fd.append('response_format', 'json')
-      const r = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', body: fd, signal: AbortSignal.timeout(120000) })
-      if (!r.ok) throw new Error(`识别服务返回 ${r.status}：${(await r.text().catch(() => '')).slice(0, 120)}`)
-      const j = await r.json().catch(() => ({}))
+      const r = await fetch(`${probe.base}/v1/audio/transcriptions`, { method: 'POST', body: fd, signal, redirect: 'error' })
+      if (!r.ok) throw new Error(`识别服务返回 ${r.status}`)
+      const j = await r.json()
       return String(j.text || j.transcription || '').trim()
     }
 
@@ -3224,9 +3238,10 @@ export default {
       } catch {}
       return `【你此刻的状态】正在做的事：${busy}。心情：${moodNow()}。`
     }
-    async function callThink(text) {
+    async function callThink(text, signal, deadline) {
       const max = Number(callSettings().callMaxChars) || 120
       const hint = await callMemoryHint(text)
+      signal.throwIfAborted()
       const prompt = [
         '（这是语音对讲：对方是你主人，刚对着麦克风说的这句话被识别成了文字；你要用声音直接回答他，不是打字）',
         hint,
@@ -3236,7 +3251,7 @@ export default {
         '不要 Markdown、不要括号里的动作旁白、不要 emoji、不要「某某：」这种前缀，只输出你要念出来的话。',
         '如果识别出来的话明显不通顺，就按你听到的大概意思自然接一句，别追问「你说什么」。',
       ].filter(Boolean).join('\n')
-      const r = await api.think(prompt, { title: '语音对讲', noTools: true, key: 'voiceTalk', timeoutMs: 120000 })
+      const r = await api.think(prompt, { title: '语音对讲', noTools: true, key: 'voiceTalk', timeoutMs: Math.max(1, deadline - Date.now()) })
       return callSpoken(r)
     }
 
@@ -3248,7 +3263,7 @@ export default {
       writeFileSync(p, buf)
       return p
     }
-    async function callSovits(text) {
+    async function callSovits(text, signal) {
       // 本地 GPT-SoVITS：参考音频方式（ref_audio_path / prompt_text 沿用「语音」页 gptsovits 配置），照抄 voicecall
       const s = callSettings()
       const g = (api.config().voice || {}).gptsovits || {}
@@ -3262,13 +3277,13 @@ export default {
         media_type: 'wav',
         streaming_mode: 'true',
       })
-      const up = await fetch(`${url}/tts?${params}`, { signal: AbortSignal.timeout(60000) })
+      const up = await fetch(`${url}/tts?${params}`, { signal })
       if (!up.ok) throw new Error(`GPT-SoVITS 返回 ${up.status}：${(await up.text().catch(() => '')).slice(0, 120)}`)
       const buf = Buffer.from(await up.arrayBuffer())
       if (buf.length < 400) throw new Error('GPT-SoVITS 出来的音频是空的')
       return { bytes: buf, mime: 'audio/wav', engine: 'sovits' }
     }
-    async function callSynthesize(text) {
+    async function callSynthesize(text, signal) {
       const hooks = api.__petTestHooks || {}
       // 测试注入：不真合成（callTts 钩子与 RVC 钩子二选一：注入 TTS 时直接返回，RVC 走假 TTS 路径）
       if (typeof hooks.callTts === 'function') return await hooks.callTts(text)
@@ -3276,7 +3291,7 @@ export default {
       const engine = ['native', 'sovits', 'voice'].includes(s.callEngine) ? s.callEngine : 'native'
       let out = null
       if (engine === 'sovits') {
-        out = await callSovits(text)
+        out = await callSovits(text, signal)
       } else if (engine === 'voice') {
         // 用户自选接管才碰豆包；voice.speak 失败自己会退 Windows 语音
         const v = api.has('voice') ? api.use('voice') : null
@@ -3292,6 +3307,7 @@ export default {
         out = { bytes: readFileSync(r.file), mime: CALL_MIME_BY_EXT[ext] || 'audio/mpeg', engine: r.engine || 'edge' }
       }
       // 可选 RVC 变声：TTS 出稿后用翻唱模块的音色再变一次；翻唱没就绪降级为不变声，out.rvcNote 说明原因
+      signal.throwIfAborted()
       let rvcNote = ''
       if (s.callRvc && s.callRvcVoice && out) {
         try {
@@ -3328,24 +3344,55 @@ export default {
     // 未就绪时人话说明，客户端首次触发即提示，不等说完才报错。测试可注入 petHooks.asrProbe 避免真网络。
     // 最近一次探测结果缓存给同步的 status() 快照用（面板读 status().voiceTalk）。
     let lastAsrProbe = { ready: false, reason: '识别还没检查过，先拉一次 /voice/talk/config' }
-    async function asrProbe() {
+    async function selectAsr(buf, signal) {
       if (typeof petHooks.asrProbe === 'function') {
         const r = await petHooks.asrProbe()
         if (typeof r === 'boolean') return { ready: r, reason: r ? '' : '语音识别还没配好' }
         return { ready: Boolean(r?.ready), reason: String(r?.reason || (r?.ready ? '' : '语音识别还没配好')) }
       }
+      let reason = 'DSH 未开启语音输入'
       try {
-        const s0 = api.dsh?.get?.('speechToText') || null
-        if (s0 && typeof s0.transcribe === 'function') return { ready: true, reason: '' }
-      } catch {}
-      const base = String(callSettings().callAsrUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '')
+        const stt = api.dsh?.get?.('speechToText')
+        if (stt && (typeof stt.resolve !== 'function' || typeof stt.transcribe !== 'function')) {
+          reason = 'DSH 语音输入接口不完整，请检查插件版本'
+        } else if (stt) {
+          reason = ''
+          // 旧版服务可以没有 snapshot。已提供快照时核对当前选中的识别模型。
+          if (typeof stt.snapshot === 'function') {
+            const snap = stt.snapshot()
+            const id = snap?.selection?.providerId
+            const provider = id && snap?.providers?.find(p => p.id === id)
+            if (!snap) reason = '无法读取 DSH 语音输入状态'
+            else if (!provider || provider.enabled === false) reason = 'DSH 没有启用选中的语音识别服务'
+            else if (provider.preparation && !['ready', 'standby'].includes(provider.preparation.phase)) {
+              reason = 'DSH 识别模型尚未就绪，请在语音输入设置中准备模型'
+            }
+          }
+          if (buf && !isWave(buf)) reason = '当前录音格式不兼容 DSH，请更新桌宠客户端后重试'
+          if (!reason) return { ready: true, source: 'dsh', reason: '', stt }
+        }
+      } catch { reason = '无法读取 DSH 语音输入状态' }
+      const base = asrBase()
       try {
-        const r = await fetch(`${base}/health`, { method: 'GET', signal: AbortSignal.timeout(2000) })
-        if (r.ok) return { ready: true, reason: '' }
-        return { ready: false, reason: `本地识别 ${base} 返回 ${r.status}，请在面板配 faster-whisper 或开 DSH 语音输入` }
+        const limit = AbortSignal.timeout(2000)
+        const r = await fetch(`${base}/health`, { method: 'GET', signal: signal ? AbortSignal.any([signal, limit]) : limit, redirect: 'error' })
+        if (!r.ok) return { ready: false, reason: reason + '。备选识别服务返回 ' + r.status }
+        const type = r.headers.get('content-type') || ''
+        if (type.includes('text/html')) return { ready: false, reason: reason + '。备选识别地址返回了网页' }
+        if (type.includes('application/json')) {
+          const health = await r.json()
+          if (health?.ready === false || health?.ok === false || /^(loading|unhealthy|error|failed|not[-_ ]ready)$/i.test(health?.status)) {
+            return { ready: false, reason: reason + '。备选识别服务尚未就绪' }
+          }
+        }
+        return { ready: true, source: 'whisper', reason: '', base }
       } catch {
-        return { ready: false, reason: `本地识别 ${base} 连不上，请在面板配 faster-whisper 或开 DSH 语音输入` }
+        return { ready: false, reason: reason + '。备选识别服务连不上，请检查面板中的识别地址' }
       }
+    }
+    async function asrProbe() {
+      const { ready, reason, source = '' } = await selectAsr()
+      return { ready, reason, source }
     }
 
     // 配置快照（客户端首屏拉一次）：talkMode 固定 toggle；asrReady 每次实时探活
@@ -3360,10 +3407,11 @@ export default {
         rvc: Boolean(s.callRvc && s.callRvcVoice),
         rvcVoice: String(s.callRvcVoice || ''),
         talkMode: 'toggle',
-        hotkey: String(s.voiceHotkey || 'Alt+Space'),
+        ...voiceShortcut(s),
         micDeviceId: String(s.callMicDeviceId || ''),
         speakerDeviceId: String(s.callSpeakerDeviceId || ''),
         asrReady: probe.ready,
+        asrSource: probe.source,
         asrReason: probe.reason || '',
       })
     })
@@ -3373,6 +3421,7 @@ export default {
     local.route('/voice/talk', async (req, res) => {
       if (!guard(req, res).ok) return
       if (req.method !== 'POST') return api.core.http.send(res, 405, talkFail('no-audio', '请用 POST 发送录音'))
+      if (!voiceShortcut(callSettings()).enabled) return api.core.http.send(res, 200, talkFail('voice-disabled', '语音对讲已关闭'))
       const t0 = Date.now()
       const body = await api.core.http.body(req).catch(() => null)
       // 字段名统一为 audio；audioB64 只是兼容上一版的一次性兜底（上次事故根因：两边字段名对不上）
@@ -3383,33 +3432,41 @@ export default {
       if (!buf || !buf.length) return api.core.http.send(res, 200, talkFail('no-audio', '没收到声音，请再试一次'))
       if (buf.length > CALL_MAX_AUDIO_BYTES) return api.core.http.send(res, 200, talkFail('no-audio', '这段录音太长了，说短一点再试'))
 
-      const probe = await asrProbe()
-      lastAsrProbe = probe
-      if (!probe.ready) return api.core.http.send(res, 200, talkFail('asr-not-ready', probe.reason || '语音识别还没配好'))
-
+      if (res.destroyed) return
+      const controller = new AbortController()
+      const { signal } = controller
+      const onClose = () => controller.abort()
+      res.once?.('close', onClose)
+      const deadline = t0 + TALK_TIMEOUT_MS
+      const timer = setTimeout(() => controller.abort(new DOMException('语音对讲超时', 'TimeoutError')), Math.max(1, deadline - Date.now()))
       const ms = {}
-      emitVoiceTalk('listening')
+      let stage = 'asr'
+      let started = false
       try {
+        const probe = await talkAwait(selectAsr(buf, signal), signal)
+        lastAsrProbe = { ready: probe.ready, reason: probe.reason, source: probe.source || '' }
+        if (!probe.ready) return api.core.http.send(res, 200, talkFail('asr-not-ready', probe.reason || '语音识别还没配好'))
+        started = true
+        emitVoiceTalk('listening')
         // 耳朵
         const tAsr = Date.now()
-        let text
-        try { text = await callTranscribe(buf) } catch (error) { throw Object.assign(new Error(String(error?.message || error)), { __stage: 'asr' }) }
+        const text = await talkAwait(callTranscribe(buf, probe, signal), signal)
         ms.asr = Date.now() - tAsr
         if (!text) return api.core.http.send(res, 200, talkFail('asr-failed', '没听清，再说一遍？', { heard: '', ms }))
 
         // 大脑
+        stage = 'think'
         emitVoiceTalk('thinking')
         const tThink = Date.now()
-        let reply
-        try { reply = await callThink(text) } catch (error) { throw Object.assign(new Error(String(error?.message || error)), { __stage: 'think' }) }
+        const reply = await talkAwait(callThink(text, signal, deadline), signal)
         ms.think = Date.now() - tThink
         if (!reply) return api.core.http.send(res, 200, talkFail('think-failed', '她一时没想好怎么答，再说一遍？', { heard: text, ms }))
 
         // 嘴（可选 RVC）
+        stage = 'tts'
         emitVoiceTalk('speaking')
         const tTts = Date.now()
-        let audio
-        try { audio = await callSynthesize(reply) } catch (error) { throw Object.assign(new Error(String(error?.message || error)), { __stage: 'tts' }) }
+        const audio = await talkAwait(callSynthesize(reply, signal), signal)
         ms.tts = Date.now() - tTts
         ms.total = Date.now() - t0
         const result = {
@@ -3424,11 +3481,16 @@ export default {
         if (audio.rvcNote) result.rvcNote = audio.rvcNote
         return api.core.http.send(res, 200, result)
       } catch (error) {
-        api.log.warn('语音对讲这一轮失败：' + (error.message || error))
-        if (error?.__stage === 'asr') return api.core.http.send(res, 200, talkFail('asr-failed', '没听清或识别失败，再说一遍？', { ms }))
-        return api.core.http.send(res, 200, talkFail('tts-failed', '声音没合成出来，稍后再试', { ms }))
+        if (res.destroyed || signal.reason?.name === 'AbortError') return
+        const timeout = error?.name === 'TimeoutError'
+        const label = { asr: '语音识别', think: '生成回答', tts: '声音合成' }[stage]
+        const failure = { asr: '没听清或识别失败，请检查语音输入后重试', think: '生成回答失败，请稍后再试', tts: '声音没合成出来，请检查语音引擎' }[stage]
+        api.log.warn('语音对讲：' + label + (timeout ? '超时' : '失败'))
+        return api.core.http.send(res, 200, talkFail(stage + '-failed', timeout ? label + '超时，请稍后再试' : failure, { ms }))
       } finally {
-        emitVoiceTalk('idle')
+        clearTimeout(timer)
+        res.off?.('close', onClose)
+        if (started) emitVoiceTalk('idle')
       }
     })
 
@@ -3735,10 +3797,10 @@ export default {
         // 直接取 settings，不套规范化，所见即面板原值；asrReady/Reason 取最近一次 /voice/talk/config 探活。
         voiceTalk: {
           engine: s.callEngine, rvc: s.callRvc, rvcVoice: s.callRvcVoice,
-          talkMode: 'toggle', hotkey: s.voiceHotkey || 'Alt+Space',
+          talkMode: 'toggle', ...voiceShortcut(s),
           maxChars: s.callMaxChars, asrUrl: s.callAsrUrl, sovitsUrl: s.sovitsUrl,
           micDeviceId: s.callMicDeviceId, speakerDeviceId: s.callSpeakerDeviceId,
-          asrReady: lastAsrProbe.ready, asrReason: lastAsrProbe.reason,
+          asrReady: lastAsrProbe.ready, asrReason: lastAsrProbe.reason, asrSource: lastAsrProbe.source || '',
         },
         call: {
           engine: s.callEngine, rvc: s.callRvc, rvcVoice: s.callRvcVoice,
@@ -3801,13 +3863,13 @@ export default {
         // 语音对讲（1.2.0）：客户端 refreshConfig 从 voiceTalk 段 + 顶层 voiceHotkey 读热键/引擎/设备，
         // 与 status().voiceTalk 同口径；talkMode 固定 toggle。无通话窗、无 PTT/VAD 旧字段。
         voiceTalk: {
-          hotkey: String(s.voiceHotkey || 'Alt+Space'), engine: s.callEngine,
+          ...voiceShortcut(s), engine: s.callEngine,
           rvc: s.callRvc, rvcVoice: s.callRvcVoice,
           micDeviceId: s.callMicDeviceId, speakerDeviceId: s.callSpeakerDeviceId,
           talkMode: 'toggle', maxChars: s.callMaxChars,
           asrUrl: s.callAsrUrl, sovitsUrl: s.sovitsUrl,
         },
-        voiceHotkey: String(s.voiceHotkey || 'Alt+Space'),
+        voiceHotkey: voiceShortcut(s).hotkey,
         serverTime: Date.now(),
       })
     })
@@ -4120,7 +4182,7 @@ export default {
         engine: ['native', 'sovits', 'voice'].includes(callSettings().callEngine) ? callSettings().callEngine : 'native',
         rvc: Boolean(callSettings().callRvc && callSettings().callRvcVoice),
         rvcVoice: String(callSettings().callRvcVoice || ''),
-        talkMode: 'toggle', hotkey: String(callSettings().voiceHotkey || 'Alt+Space'),
+        talkMode: 'toggle', ...voiceShortcut(callSettings()),
       }),
       weatherFetchOnce,                      // 测试钩子：天气拉取（可配 petHooks.fetchWeather，不打真网络）
       balance: fetchBalance,                 // 测试钩子：余额查询（可配 petHooks.fetchBalance；默认诚实降级回 ok:false）
@@ -4157,10 +4219,10 @@ export default {
           // 语音对讲配置回显（1.2.0）：面板以 voiceTalk 为准（host.js /panel/pet/status 用 use('pet').status()）
           voiceTalk: {
             engine: s.callEngine, rvc: s.callRvc, rvcVoice: s.callRvcVoice,
-            talkMode: 'toggle', hotkey: s.voiceHotkey || 'Alt+Space',
+            talkMode: 'toggle', ...voiceShortcut(s),
             maxChars: s.callMaxChars, asrUrl: s.callAsrUrl, sovitsUrl: s.sovitsUrl,
             micDeviceId: s.callMicDeviceId, speakerDeviceId: s.callSpeakerDeviceId,
-            asrReady: lastAsrProbe.ready, asrReason: lastAsrProbe.reason,
+            asrReady: lastAsrProbe.ready, asrReason: lastAsrProbe.reason, asrSource: lastAsrProbe.source || '',
           },
           call: {
             engine: s.callEngine, rvc: s.callRvc, rvcVoice: s.callRvcVoice,

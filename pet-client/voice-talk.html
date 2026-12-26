@@ -4,7 +4,7 @@
      设计权威：docs/VOICE-TALK-DESIGN.md。本窗永远 show:false，没有任何可见 UI、没有呼叫/挂断按钮：
        · 只做两件事：录音（getUserMedia + MediaRecorder）、播放（new Audio + setSinkId）。
        · 触发由主进程全局热键 toggle 调用 window.__voiceToggle()；状态/请求全走 ipcRenderer。
-       · 所有环节都有超时与失败恢复（8s 取麦、60s 录音、30s 网络、播放兜底），绝不卡死。 -->
+       · 先检查语音识别，再申请麦克风。用户主动结束录音才提交，超时或取消直接丢弃。 -->
 <html>
 <head>
 <meta charset="utf-8">

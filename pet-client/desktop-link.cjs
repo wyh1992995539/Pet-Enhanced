@@ -1,17 +1,21 @@
-// 这三个文件都在 modules-data/pet/，重新生成 app/ 不会改掉启动偏好。
+// 本机偏好单独保存在数据目录，重新生成 app/ 不会改掉这些设置。
 // 宿主也用本文件读写状态。仅在 Electron 主进程显式调用时才消费环境变量。
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
-function readAutoStart(dir) {
+function readFlag(file, key) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'pet-enhanced.json'), 'utf8'))?.autoStart === true
+    return JSON.parse(fs.readFileSync(file, 'utf8'))?.[key] === true
   } catch (error) {
     // 首次安装默认开启。配置损坏或读不到时，不在用户不知情的情况下启动。
     return error.code === 'ENOENT'
   }
 }
+
+const readAutoStart = dir => readFlag(path.join(dir, 'pet-enhanced.json'), 'autoStart')
+const readVoiceEnabled = dir => readFlag(path.join(dir, 'pet-voice.json'), 'enabled')
+const setVoiceEnabled = (dir, enabled) => writeState(path.join(dir, 'pet-voice.json'), { enabled })
 
 function writeState(file, state) {
   const temp = file + '.' + randomUUID() + '.tmp'
@@ -57,4 +61,4 @@ function takeDesktopLink(proc, dir) {
   }
 }
 
-module.exports = { readAutoStart, markStopped, takeDesktopLink }
+module.exports = { readAutoStart, readVoiceEnabled, setVoiceEnabled, markStopped, takeDesktopLink }
