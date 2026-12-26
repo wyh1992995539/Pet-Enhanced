@@ -1817,6 +1817,25 @@ test('对话框并发：两个请求同时进，只有一个通过（检查与�
   env.holdThink(null)
 })
 
+test('文字动作在等回复期间重新检查形象包、开关与聊天窗', async () => {
+  const env = startModule({ settings: { petChatEnabled: true } })
+  for (const pack of ['default', 'other']) writePack(process.env.AURABOT_DATA_DIR, pack, { '小提琴演奏.webm': WEBM })
+  await env.connect()
+  await env.call('/chat/state', { method: 'POST', json: { open: true } })
+  for (const change of [
+    () => env.api.saveSettings({ pack: 'other' }),
+    () => env.api.saveSettings({ behaviorDisabledActions: 'idle_anim' }),
+    () => env.call('/chat/state', { method: 'POST', json: { open: false } }),
+  ]) {
+    env.api.saveSettings({ pack: 'default', behaviorDisabledActions: '' })
+    env.api.think = async () => { await change(); return '好呀！' }
+    const result = await env.exports.petChat('拉小提琴')
+    assert.equal(result.text, '好呀！')
+    assert.equal(result.chatAnim, undefined)
+  }
+  assert.deepEqual(env.sentToQQ, [])
+})
+
 test('文字对话按内容选素材，回复、事件共用同一条消息，不派发桌面行为或发送 QQ', async () => {
   const env = startModule({ settings: { petChatEnabled: true, behaviorEnabled: false, chatBehaviorEnabled: false } })
   writePack(process.env.AURABOT_DATA_DIR, 'default', { 'dance.webm': WEBM, 'flowers.webm': WEBM, '写代码.webm': WEBM })

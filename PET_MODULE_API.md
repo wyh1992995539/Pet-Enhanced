@@ -86,6 +86,7 @@
 - `{"type":"pack","pack":"fish"}`（形象包切换）
 - `{"type":"work","state":"thinking|working|result|waiting|success|error|null","task":"改桌宠气泡","label":"思考中","text":"「改桌宠气泡」搞定啦！","bubble":true,"notify":true}`（干活状态；`null` = 回空闲）。客户端按 `state` 切动画，`success`/`error` 时用 `text` 弹气泡 + 发系统通知（`bubble`/`notify` 是面板开关的判定结果，客户端只照做）。
 - `{"type":"chat","text":"…","messageId":"…","windowOpen":true}`（对话框回复，与 `POST /chat` 共享 `messageId`。从 enhanced.11 起，这两处可同时携带 `chatPack` 和 `chatAnim`，分别是当前形象包名和动画 ID。仅文字聊天开启且允许 `idle_anim` 时可用。客户端按消息去重，不从历史补播，不下发行为单。）
+  - enhanced.12 将默认包中 95 个可用于聊天的原名与当前素材取交集。明确点播优先，其他情况下同一轮模型输出可另起一行给出 `[动作] 素材原名`。宿主核对开关、包名与文件映射后下发。标记不进入消息正文、历史及共享记忆，最近两次的动画名只保存在模块内存中。未改变客户端协议。
 - `{"type":"chatClose"}`（关键字命中 → 客户端关对话框）
 
 事件队列纯内存（≤200 条，重启即丢）；`bootId` 每次插件重启换新，客户端发现变了要重取水位。

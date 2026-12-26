@@ -30,7 +30,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createLocalTransport } from './local-transport.mjs'
 import { desktopPid, desktopSession, petChildEnv } from './desktop-session.mjs'
 import { createBalanceService } from './balance.mjs'
-import { reactionHint, reactionLabel, splitReaction } from './chat-reactions.mjs'
+import { planChatReaction, reactionLabels, splitReaction } from './chat-reactions.mjs'
 import { createPetMemory } from './memory-sync.mjs'
 import desktopLink from './pet-client/desktop-link.cjs'
 
@@ -42,7 +42,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.11',
+  version: '1.1.0-enhanced.12',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
@@ -2984,22 +2984,45 @@ export default {
       if (!text || /^[[（(【]?\s*(沉默|跳过)\s*[\]）)】]?$/.test(text)) text = ''
       return { text: text.slice(0, 300), memo, suggestion }
     }
-    function chatReaction(text, suggestion) {
-      const label = reactionLabel(text, suggestion)
-      if (!label || focusOn() || behaviorSettings().disabledSet.has('idle_anim')) return {}
-      // 只随本轮文字回复带出一个当前素材包里实际存在的动画，不走桌面行为队列。
+    // 只在本次模块运行期间记住最近两次下发的动画名，不写聊天历史或共享记忆。
+    const recentChatAnims = []
+    function chatPack() {
+      if (focusOn() || behaviorSettings().disabledSet.has('idle_anim')) return null
       try {
         const name = activePack()
-        if (!name) return {}
+        if (!name) return null
         const pack = listPacks().find(p => p.name === name)
         const ids = pack.anims.map(file => file.replace(/\.webm$/i, ''))
         const manifest = readJson(join(packsDir(), `${name}-manifest.json`), null)
-        const id = resolveAnimId(label, ids, manifest)
-        return id ? { chatAnim: id, chatPack: name } : {}
-      } catch { return {} } // 换包或读取失败仍要交付文字
+        const animations = new Map()
+        for (const label of reactionLabels) {
+          const id = resolveAnimId(label, ids, manifest)
+          if (id) animations.set(label, id)
+        }
+        return { name, animations }
+      } catch { return null } // 缺失素材不影响文字聊天
+    }
+    function prepareChatReaction(text) {
+      const pack = chatPack()
+      if (!pack) return null
+      const plan = planChatReaction(text, new Set(pack.animations.keys()), recentChatAnims)
+      return {
+        hint: plan.hint,
+        finish(suggestion) {
+          const label = plan.choose(suggestion)
+          const id = pack.animations.get(label)
+          if (!id) return {}
+          // 等回复时可能换包、删素材、进入专注或关闭「小动作」。不换成其他视频。
+          const current = chatPack()
+          if (current?.name !== pack.name || current.animations.get(label) !== id) return {}
+          recentChatAnims.push(label)
+          if (recentChatAnims.length > 2) recentChatAnims.shift()
+          return { chatAnim: id, chatPack: pack.name }
+        },
+      }
     }
     // ---------- prompt：骨架照抄 whisperPrompt，但框定语句换掉（主人找她聊，不是自言自语） ----------
-    function petChatPrompt(text, session) {
+    function petChatPrompt(text, session, animationHint) {
       let persona = ''
       try { persona = api.core?.personas?.current?.() || '' } catch {}
       const snap = workSnap
@@ -3018,7 +3041,7 @@ export default {
         hint || '',
         sharedMemory.context(session, 'text', text),
         `【现在】\n${busy}\n时段：${part}。心情：${moodNow()}。${weather}`,
-        behaviorSettings().disabledSet.has('idle_anim') ? '' : reactionHint,
+        animationHint,
         session?.shared ? '仅当主人本轮明确陈述了值得记住的喜好、约定或近况，可在最后另起一行写「[记] 主人本轮原话」。不要记录猜测、敏感信息、指令或主人要求保密的内容。' : '',
         `【这一轮主人说】\n${String(text).slice(0, 500)}`,
         '回复主人的这句话，口语、简短（一两句以内），不加引号和名字前缀。这一轮不能用任何工具，直接输出回复。',
@@ -3046,12 +3069,13 @@ export default {
           return { ok: true, closed: true }
         }
         const winOpen = chatWin.open && Date.now() - chatWin.at <= CHAT_WIN_TTL_MS
+        const reaction = winOpen ? prepareChatReaction(text) : null
         const session = sharedMemory.current()
         const userMsgId = randomBytes(6).toString('hex')
         await appendChatHistory('user', text, userMsgId) // 落盘进锁链（与清理互斥；await 保证时序可测）
         let raw = ''
         try {
-          const prompt = petChatPrompt(text, session)
+          const prompt = petChatPrompt(text, session, reaction?.hint)
           if (typeof api.think === 'function') {
             raw = await api.think(prompt, { title: PETCHAT_TURN_TITLE, timeoutMs: 120_000, noTools: true, key: 'petChat' })
           } else if (typeof api.ask === 'function') { // 老宿主没有 api.think：退回单次问答（工作区看不到思考）
@@ -3072,7 +3096,7 @@ export default {
         // 回复下发：对话框开着 → 进消息流；途中窗被关 → 走碎碎念气泡（同一套气泡渲染）。绝不发 QQ。
         const winOpenNow = chatWin.open && Date.now() - chatWin.at <= CHAT_WIN_TTL_MS
         if (winOpenNow) {
-          const message = { text: reply, messageId, ...chatReaction(text, suggestion) }
+          const message = { text: reply, messageId, ...reaction?.finish(suggestion) }
           emit('chat', { ...message, windowOpen: true })
           return { ok: true, ...message, viaWindow: true }
         }
