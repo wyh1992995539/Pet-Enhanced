@@ -177,15 +177,24 @@
   let physicsParams = null
   let workMap = {}     // 干活状态 → 动画 id（服务端按命名约定/包配置解析好）
   window.__setPack = (p) => {
+    const previousWork = workMap[workState]
     packAnims = p && p.anims ? p.anims : {}
     resetStageCrop() // 换包：上一份素材的裁切量不能套到新素材上，等首帧重新量
     coolDown = {} // 主进程重推素材表（重连/换包）：冷却全部清零，从干净状态开始
+    failStreak = 0
+    clearTimeout(recoveryTimer)
     pools = (p && p.pools) || { idle: [], speak: [], click: [] }
     weights = (p && p.weights) || {}
     physicsParams = (p && p.physics) || null
     workMap = (p && p.workStatus) || {}
     if (!hasAnims()) stopVideo()
-    else if (!currentAnim) playStill() // 首次拿到素材表：先摆一个待机立绘（别露 emoji）
+    else if (currentAnim && video.src !== packAnims[currentAnim]) {
+      // 换包后不能沿用旧地址，即使两个包中的文件编号相同。
+      if (currentKind === 'menu' && packAnims[currentAnim]) playAnim(currentAnim, null, 'menu')
+      else afterAnim()
+    } else if (currentKind === 'work' && previousWork !== workMap[workState]) afterAnim()
+    else if ((!currentAnim || currentKind === 'idle') && (moving || workState)) afterAnim()
+    else if (!currentAnim) playStill()
     // 同一素材重连后可能仍停在原帧，浏览器不会再触发 loadeddata。
     if (video.readyState >= 2 && video.style.display !== 'none') applyStageCrop()
     scheduleIdle()
@@ -193,11 +202,7 @@
   const hasAnims = () => Object.keys(packAnims).length > 0
 
   // ---------- 动画播放（权重随机，播完回静态/接 idle；出错/缺素材回静态形象，不报错） ----------
-  // currentKind：'idle' | 'speak' | 'click' | 'menu'，'' = 没在播。
-  // 历史 bug：点播播完靠 scheduleIdle 接力，但它只在 !currentAnim 时才起 idle，
-  // 而 currentAnim 播完并不清空 → 点一次菜单动画就永远停在最后一帧。
-  // 现在的规矩：**播完一律走 afterAnim**——autoIdle 开着才接 idle，否则回静态立绘。
-  // （以前是「播完直接接 playIdle，idle 首尾相接」，等于桌宠自己在轮播动画，会和 AI 行为动作抢台。）
+  // currentKind 只表示当前这段视频的来源。移动、工作意图独立保存，插播结束再取最新值。
   let currentAnim = ''
   let currentKind = ''
   // 自动轮播开关（2026-10-30 关掉）：以前 playIdle 首尾相接、永不停，AI 行为动作播到一半
@@ -211,11 +216,12 @@
   // DSH 重启窗口期、端口漂移、GPU 解码 hiccup 都是暂时性的，摘除了就永远播不回来。
   let coolDown = {}   // 动画名 → 冷却到期时间戳；到期后 pickFrom 自动恢复可选
   let failStreak = 0  // 连续「起播即失败」次数：服务器全挂时避免紧密重试循环
+  let recoveryTimer = null
   const COOL_MS = 5 * 60_000
   const FAIL_STREAK_MAX = 3
-  function pickFrom(poolName) {
-    const now = Date.now()
-    const pool = (pools[poolName] || []).filter((n) => packAnims[n] && !(coolDown[n] && now < coolDown[n]))
+  const available = name => !!packAnims[name] && !(coolDown[name] > Date.now())
+  function pickFrom(poolName, exclude) {
+    const pool = (pools[poolName] || []).filter(n => n !== exclude && available(n))
     if (!pool.length) return ''
     const w = pool.map((n) => Math.max(0, Number(weights[poolName]) || 1))
     const total = w.reduce((a, b) => a + b, 0)
@@ -225,12 +231,19 @@
     return pool[pool.length - 1]
   }
   function stopVideo() {
+    clearTimeout(moveTimer)
+    video.onended = video.onerror = null
     video.pause(); video.removeAttribute('src'); video.style.display = 'none'
     delete video.dataset.anim
     pet.style.display = 'flex'
     reportSpan()
     currentAnim = ''
     currentKind = ''
+    // 默认不开待机轮播，也要允许坏素材冷却后自动恢复。
+    clearTimeout(recoveryTimer)
+    if (Object.keys(coolDown).length) {
+      recoveryTimer = setTimeout(() => { failStreak = 0; afterAnim() }, COOL_MS)
+    }
   }
   /** 一段动画播完之后去哪：autoIdle 开着接下一段 idle，否则**定格成静态立绘**。
    *  2026-10-30 修：以前这里 `stopVideo()` 会藏掉 video、露出 #pet 那个 🐳 emoji 圆圈，
@@ -238,8 +251,12 @@
    *  让待机动画停在自己的最后一帧 —— 浏览器会保留这一帧画面，就是鲸鱼娘本人。
    *  emoji 只在「素材表为空 / 全部素材加载失败」时兜底（stopVideo 仍保留那条路）。 */
   function afterAnim() {
+    if (moving && moveTick()) return
+    if (workState && playWork()) return
     if (autoIdle) { playIdle(); return }
-    if (isIdleFrame(currentAnim)) { currentAnim = ''; currentKind = 'still'; return } // 本来就在播待机：直接停在末帧
+    if (video.ended && video.src === packAnims[currentAnim] && isIdleFrame(currentAnim) && currentKind !== 'move') {
+      currentAnim = ''; currentKind = 'still'; return
+    }
     playStill()
   }
   /** 待机帧：判断当前这段是不是待机池里的（是就不用换段，原地定格最自然）。 */
@@ -248,50 +265,51 @@
   }
   /** 摆静态立绘：播一段待机动画，播完停在末帧（不循环、不接下一段）。 */
   function playStill() {
-    const name = pickFrom('idle')
+    const name = (currentKind === 'move' && pickFrom('idle', moveAnimId)) || pickFrom('idle')
     if (!name) { stopVideo(); return } // 待机池全在冷却 / 没有 idle 素材：退回 emoji 兜底
     // kind 用 'idle'：这样播放中**单击还能打断**（`__playClick` 只放行 idle），
     // 播完再标成 'still' 表示「现在是定格立绘、没在播」。
-    playAnim(name, () => { currentAnim = ''; currentKind = 'still' }, 'idle')
+    playAnim(name, null, 'idle')
   }
   /** 播一段动画。onEnd 缺省 = 播完走 afterAnim。
    *  kind 只用于「谁可以打断谁」：单击可以打断 idle，说话/点播播放中不被打断。 */
   function playAnim(name, onEnd, kind) {
     const url = packAnims[name]
-    if (!url) return false // 没素材：回落静态形象（验收：animations.json 缺失不报错）
+    if (!url || !available(name)) return false
+    clearTimeout(moveTimer)
+    clearTimeout(recoveryTimer)
     currentAnim = name
     currentKind = kind || 'idle'
     pet.style.display = 'none'
     video.classList.remove('squashing')
     video.style.display = 'block'
-    video.onended = () => { const f = onEnd; onEnd = null; (f || afterAnim)() }
-    // 真正播起来了：清连续失败计数、清这段的重试标记与冷却（修「同段二次失败不再重试」）
-    video.onplaying = () => { failStreak = 0; delete video.dataset.retried; delete coolDown[name] }
-    // 素材 404 / 坏文件：先带随机串重试一次（插件刚重启、素材路由还没注册的情况很常见）。
-    // 仍然失败只进 5 分钟冷却（不永久摘除），并马上试同池其他段；连续 3 次起播即败才
-    // 回落静态形象等 scheduleIdle。播起来之后才出错（currentTime>0.2）≈ 解码/GPU hiccup，
-    // 素材本身没坏：不进冷却，直接换一段。
+    video.onended = () => {
+      if (!video.ended) return
+      failStreak = 0
+      delete coolDown[name]
+      if (onEnd) onEnd()
+      else afterAnim()
+    }
+    // 重试额度跟随单次播放。即使播到一半才解码失败也要限次，防止坏片段反复抢占。
+    let retried = false
     video.onerror = () => {
-      const decodeHiccup = Number(video.currentTime) > 0.2
-      if (!decodeHiccup && video.dataset.retried !== name) {
-        video.dataset.retried = name
+      if (!video.error) return
+      if (!retried) {
+        retried = true
         video.src = url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now()
         video.play().catch(() => {})
         return
       }
-      if (!decodeHiccup) coolDown[name] = Date.now() + COOL_MS
-      const kindNow = currentKind
-      stopVideo()
-      failStreak++
-      if (failStreak < FAIL_STREAK_MAX) {
-        const pool = (kindNow === 'speak' || kindNow === 'click') ? kindNow : 'idle'
-        const alt = pickFrom(pool)
-        if (alt) { playAnim(alt, null, pool); return }
+      coolDown[name] = Date.now() + COOL_MS
+      if (++failStreak >= FAIL_STREAK_MAX) { stopVideo(); return }
+      if (kind === 'speak' || kind === 'click') {
+        const alt = pickFrom(kind)
+        if (alt) { playAnim(alt, null, kind); return }
       }
-      scheduleIdle()
+      afterAnim()
     }
     // 同一段重播（菜单又点了一次同一动作）：回开头即可，不必重新拉流
-    if (video.dataset.anim === name) { try { video.currentTime = 0 } catch {} }
+    if (video.dataset.anim === name && video.src === url && !video.error) { try { video.currentTime = 0 } catch {} }
     else { video.dataset.anim = name; video.src = url }
     // play() 在快速换源时会以 AbortError 拒绝，那不是素材坏了：交给 onerror 判断
     video.play().catch(() => {})
@@ -318,7 +336,11 @@
   // 主进程/调试用：恢复自动轮播 / 单播一段 idle 池动画（AI 的 idle_anim 动作走这条）
   // （__setAnimRate 的定义也在文件开头块里，1.0.15 曾在此重复定义，已删）
   window.__setAutoIdle = (v) => { autoIdle = !!v; if (autoIdle && !currentAnim) playIdle(); else if (!autoIdle) scheduleIdle() }
-  window.__playIdleOnce = () => { const name = pickFrom('idle'); return name ? playAnim(name, null, 'idle') : false }
+  window.__playIdleOnce = () => {
+    if (currentAnim && currentKind !== 'idle') return false
+    const name = pickFrom('idle')
+    return name ? playAnim(name, null, 'idle') : false
+  }
 
   // ---------- 跑动动画（一移动就循环播「原地漂浮踏步」） ----------
   // 主进程 moveWindowTo 在真正开始位移时 __startMoveAnim(id)，停下时 __stopMoveAnim()。
@@ -332,27 +354,27 @@
   let moveTimer = null
   function moveTick() {
     clearTimeout(moveTimer); moveTimer = null
-    if (!moving) return
-    if (!moveAnimId || !packAnims[moveAnimId]) { moveTimer = setTimeout(moveTick, 400); return } // 素材表还没推下来 / 包里没这段：稍后再看
-    playAnim(moveAnimId, () => { moveTimer = setTimeout(moveTick, 0) }, 'move')
+    if (!moving || !available(moveAnimId)) return false // 新素材表到达时由 __setPack 接续
+    return playAnim(moveAnimId, () => { moveTimer = setTimeout(moveTick, 0) }, 'move')
   }
   window.__startMoveAnim = (id) => {
     if (id) moveAnimId = String(id)
     if (moving) return true
     moving = true
-    moveTick()
+    if (currentKind !== 'menu') moveTick()
     return true
   }
   window.__stopMoveAnim = () => {
     if (!moving) return
     moving = false
     clearTimeout(moveTimer); moveTimer = null
-    if (currentAnim === moveAnimId) afterAnim() // 只在跑动动画还在播时才收：别把气泡动画打断
+    if (currentKind === 'move') afterAnim() // 同一段也可能由右键点播
   }
 
   // ---------- 气泡（主动事件 / 碎碎念）：优先播点播 anim（P2），否则从 speak 池抽一段 ----------
   let bubbleTimer = null
-  window.__bubble = (t, mood, secs, anim, playbackId, tag, emo, big) => {
+  window.__bubble = (t, mood, secs, anim, playbackId, tag, emo, big, purpose) => {
+    if (purpose === 'pat' && (dragging || (currentAnim && currentKind !== 'idle'))) return null
     bubbleText.textContent = t
     bubbleTag.textContent = String(tag || '主动来找你')
     bubble.classList.add('show')
@@ -377,10 +399,12 @@
     // 气泡弹出：文本写入后布局要等一帧才稳定，rAF 后量实高再让窗口向上长
     requestAnimationFrame(refitWindow)
     // 起播动画：点播优先，其次 speak 池；点播 + 有回执号时把它带回给主进程（POST /playback）
-    const name = (anim && packAnims[anim]) ? anim : pickFrom('speak')
-    const played = (anim && playbackId && packAnims[anim]) ? { anim, playbackId } : null
-    if (name) playAnim(name, null, 'speak')
-    return played
+    if (['work', 'idle_anim', 'pinch'].includes(purpose) || (!anim && currentKind === 'menu')) return null
+    // 自带包没有专门的摸摸动画，沿用点击回应池。自定义包优先使用它自己的动作。
+    if (purpose === 'pat' && !anim && window.__playClick()) return null
+    const name = (anim && available(anim)) ? anim : pickFrom('speak')
+    if (!name || !playAnim(name, null, 'speak')) return null
+    return name === anim && playbackId ? { anim, playbackId } : null
   }
   function hide() {
     bubble.classList.remove('show')
@@ -454,23 +478,24 @@
   // 动画来源：包的 events.workStatus（或按 default 包的「工作状态-*」命名约定自动识别的 idle 映射）。
   const WORK_ACTIVE = { thinking: 1, working: 1, waiting: 1, result: 1 }
   let workState = ''
+  function playWork() {
+    const st = workState
+    const mapped = available(workMap[st]) ? workMap[st] : pickFrom('speak')
+    if (!mapped) return false
+    clearTimeout(idleTimer)
+    return playAnim(mapped, () => {
+      if (workState === st && !WORK_ACTIVE[st]) workState = ''
+      afterAnim()
+    }, 'work')
+  }
   window.__setWork = (state, task) => {
     const st = String(state || '')
+    if (workState === st) return true
     workState = st
-    if (!st) { // 回空闲
-      if (currentKind === 'work') playIdle()
-      return true
-    }
-    const mapped = workMap[st] && packAnims[workMap[st]] ? workMap[st] : pickFrom('speak')
-    if (!mapped) return false
-    const active = Boolean(WORK_ACTIVE[st])
-    const loop = () => {
-      if (workState !== st) { playIdle(); return }
-      if (active) playAnim(mapped, loop, 'work')
-      else { workState = ''; playIdle() } // success/error：播一次，然后回 idle
-    }
-    clearTimeout(idleTimer)
-    return playAnim(mapped, loop, 'work')
+    if (currentKind === 'move' || currentKind === 'menu') return true
+    if (st && playWork()) return true
+    if (currentKind === 'work') afterAnim()
+    return !st
   }
   window.__workInfo = () => ({ state: workState, anim: currentAnim, mapped: workMap })
   // 右键「碎碎念」本地兜底：插件不可达/拒绝时，直接播一段说话动画 + 气泡
@@ -524,7 +549,7 @@
       dragging.pinched = true
       dragging.holdEl.classList.add('pinched')
       window.__squash && window.__squash(300) // 轻捏：中等冲击档的挤压幅度
-      window.__bubble && window.__bubble('（被捏了…）', 'neutral', 5, '', '', '捏捏')
+      window.__bubble && window.__bubble('（被捏了…）', 'neutral', 5, '', '', '捏捏', null, false, 'pinch')
     }, PINCH_DELAY_MS)
   })
   // pointermove 只做两件事：记录位移（区分单击/捏）+ 按 rAF 节流发心跳；坐标一个都不传。

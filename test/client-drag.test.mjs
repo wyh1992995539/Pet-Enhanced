@@ -11,7 +11,7 @@ const run = new Function('require', '__dirname', 'process', 'Date', 'setTimeout'
   'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8'))
 
 // 真实客户端通过 IPC、长轮询和虚拟时钟驱动。只模拟 Electron 边界，不读写用户数据。
-async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } = {}) {
+async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, config = {} } = {}) {
   let now = 10_000
   const timers = new Set()
   const schedule = (fn, ms) => {
@@ -25,7 +25,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
       const next = [...timers].sort((a, b) => a.due - b.due)[0]
       if (!next || next.due > end) break
       timers.delete(next)
-      now = next.due
+      now = Math.max(now, next.due)
       next.fn()
     }
     now = end
@@ -37,9 +37,15 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
   const moves = []
   const scripts = []
   const messages = []
+  const posts = []
+  const commands = []
+  const helper = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stdin: Object.assign(new EventEmitter(), { write: line => commands.push(line) }),
+  })
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
   const emit = (name, arg) => ipcMain.emit('pet:' + name, {}, arg)
-  let renderer
+  let renderer, window
   const reportSpan = (left, right, sender = renderer) => ipcMain.emit('pet:span', { sender }, left, right)
   const electron = {
     ipcMain,
@@ -56,6 +62,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
     BrowserWindow: class extends EventEmitter {
       constructor({ width, height }) {
         super()
+        window = this
         renderer = this.webContents
         Object.assign(rect, { x, y: y + 264 - height, width, height })
       }
@@ -64,6 +71,9 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
         executeJavaScript: async js => { scripts.push(js) },
       })
       isDestroyed() { return false }
+      isVisible() { return !this.hidden }
+      hide() { this.hidden = true; this.emit('hide') }
+      show() { this.hidden = false; this.emit('show') }
       setAlwaysOnTop() {}
       setIgnoreMouseEvents() {}
       setResizable() {}
@@ -90,7 +100,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
   }
   const load = name => {
     if (name === 'electron') return electron
-    if (name === 'node:child_process') return {}
+    if (name === 'node:child_process') return { spawn: () => helper }
     if (name === 'node:fs') return {
       readFileSync(file) {
         if (!file.endsWith('host.json')) throw new Error('fixture file not found')
@@ -102,24 +112,176 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } 
   }
   let respond
   const response = data => ({ ok: true, json: async () => data })
-  const fetch = async url => {
+  const fetch = async (url, options) => {
     if (url.includes('/events?')) return new Promise(resolve => { respond = resolve })
-    return response({ ok: true, releaseLand, voiceTalk: { enabled: false } })
+    if (options?.body) posts.push(JSON.parse(options.body))
+    return response({ ok: true, releaseLand, voiceTalk: { enabled: false }, ...config })
   }
   const proc = Object.assign(new EventEmitter(), { env: {}, platform: 'win32' })
-  // 后台环境上报、闲置反应等 interval 不参与。拖动、动画和物理使用上面的 timeout。
+  // 仅手动触发鼠标轮询，避免后台环境上报。拖动、动画和物理使用上面的 timeout。
+  let sampleCursor
+  const interval = (fn, ms) => {
+    if (ms === 400) sampleCursor = fn
+    return {}
+  }
   run(load, 'app', proc, class extends Date { static now() { return now } },
-    schedule, task => timers.delete(task), () => ({}), () => {}, fetch)
+    schedule, task => timers.delete(task), interval, () => {}, fetch)
   await flush()
   emit('fit', 264)
+  async function events(...events) {
+    await flush() // 先让上次长轮询的 sleep 回调注册下一次请求
+    assert.ok(respond, '应当有等待中的长轮询')
+    respond(response({ events }))
+    respond = null
+    await flush()
+  }
   return {
-    rect, cursor, scripts, messages, moves, emit, tick, reportSpan,
-    async wander() {
-      respond(response({ events: [{ type: 'behavior', action: 'wander' }] }))
-      await flush()
-    },
+    rect, cursor, scripts, messages, moves, emit, tick, reportSpan, window, posts, events, commands,
+    helperReady: async () => { helper.stdout.emit('data', 'READY'); await flush() },
+    wander: () => events({ type: 'behavior', action: 'wander' }),
+    stall: ms => { now += ms },
+    sample(ms, x = cursor.x) { now += ms; cursor.x = x; sampleCursor() },
   }
 }
+
+test('单次进入角色后指针不动，轮询超过两秒仍可摸摸，并遵守 30 秒冷却', async () => {
+  const c = await client()
+  const pats = () => c.posts.filter(p => p.kind === 'pat').length
+  c.sample(0, 600) // 尚在角色外
+  c.sample(411, 940)
+  c.sample(1999)
+  assert.equal(pats(), 0)
+  c.sample(408)
+  assert.equal(pats(), 1)
+  c.sample(29_999)
+  assert.equal(pats(), 1)
+  c.sample(401)
+  assert.equal(pats(), 2)
+})
+
+test('摸摸接受不等间隔小幅抖动，离开或在角色内大幅滑动后须重新计时', async () => {
+  for (const excursion of [600, 1020]) {
+    const c = await client()
+    c.sample(0, 940)
+    c.sample(810, excursion)
+    c.sample(402, 940)
+    c.sample(806, 945)
+    c.sample(1180, 937)
+    assert.ok(!c.posts.some(p => p.kind === 'pat'))
+    c.sample(403, 938)
+    assert.equal(c.posts.filter(p => p.kind === 'pat').length, 1)
+  }
+})
+
+test('散步被拖动打断只回执一次，收进小屋后不能再次移动隐藏的桌面窗', async () => {
+  const c = await client({ releaseLand: false })
+  await c.wander()
+  c.tick(160)
+  c.emit('drag-start')
+  c.emit('drag-end', false)
+  await flush()
+  assert.equal(c.posts.filter(p => p.reason === 'move-interrupted').length, 1)
+  c.window.hide()
+  const position = { ...c.rect }
+  await c.wander()
+  c.tick(640)
+  assert.deepEqual(c.rect, position)
+})
+
+test('专注模式立即中断散步，屏蔽自动动作，保留面板强制试用', async () => {
+  const config = { clickChase: true }
+  const c = await client({ config })
+  await c.wander()
+  c.tick(160)
+  config.focus = true
+  await c.events({ type: 'focus', enabled: true })
+  const position = { ...c.rect }
+  c.tick(320)
+  assert.deepEqual(c.rect, position)
+  c.emit('click')
+  await flush()
+  assert.ok(!c.posts.some(p => p.kind === 'click'))
+  await c.wander()
+  c.tick(320)
+  assert.deepEqual(c.rect, position)
+  await c.events({ type: 'behavior', action: 'wander', force: true })
+  c.tick(320)
+  assert.notDeepEqual(c.rect, position)
+})
+
+test('自动散步不打断用户甩抛，失活的旧抛掷指令也不能打断拖动', async () => {
+  const c = await client()
+  c.emit('drag-start')
+  const held = { ...c.rect }
+  c.emit('throw', { vx: 900, vy: 350 })
+  c.tick(160)
+  assert.deepEqual(c.rect, held)
+  c.emit('drag-end', true)
+  await c.wander()
+  c.tick(11_000)
+  assert.equal(c.rect.x, held.x)
+  assert.equal(c.rect.y + c.rect.height, 1080)
+})
+
+test('主线程长时间挂起后，散步超时不得瞬移到目标', async () => {
+  const c = await client()
+  await c.wander()
+  c.tick(160)
+  const previous = { ...c.rect }
+  c.stall(95_000)
+  c.tick(32)
+  assert.deepEqual(c.rect, previous)
+})
+
+for (const action of ['chase_cursor', 'steal_cursor']) {
+  test(action + ' 被拖动打断后，即使助手稍后才就绪也不能重新夹住鼠标', async () => {
+    const c = await client()
+    await c.events({ type: 'behavior', action })
+    c.tick(16)
+    await flush()
+    c.tick(48)
+    c.emit('drag-start')
+    await c.helperReady()
+    c.tick(128)
+    assert.ok(!c.commands.some(s => s.includes('::Pin(')))
+    assert.ok(c.posts.some(p => p.action === action && p.status === 'failed'))
+  })
+}
+
+test('模拟助手就绪后，手动拖动立即终止追赶并保持指针释放', async () => {
+  const c = await client()
+  await c.events({ type: 'behavior', action: 'chase_cursor' })
+  c.tick(16)
+  await flush()
+  await c.helperReady()
+  c.tick(80)
+  assert.ok(c.commands.at(-1).includes('::Pin('))
+  c.emit('drag-start')
+  assert.ok(c.commands.at(-1).includes('::Free('))
+  const count = c.commands.length
+  c.tick(320)
+  assert.equal(c.commands.length, count)
+})
+
+test('渲染页先上报点击、再结束拖动时，仅显式开启点击追赶才会触发，慢拖不误触', async () => {
+  for (const [config, moved, expected] of [
+    [{}, false, false],
+    [{ clickChase: true, behavior: { enabled: false } }, false, false],
+    [{ clickChase: true }, true, false],
+    [{ clickChase: true }, false, true],
+  ]) {
+    const c = await client({ config })
+    c.emit('drag-start')
+    if (moved) { c.cursor.x += 10; c.tick(16) }
+    c.emit('click')
+    await flush()
+    assert.ok(!c.posts.some(p => p.kind === 'click'))
+    c.emit('drag-end', true)
+    await flush()
+    assert.equal(c.posts.some(p => p.kind === 'click'), expected)
+    assert.ok(!c.posts.some(p => p.reason === 'busy'))
+  }
+})
 
 test('150% 缩放时靠右长拖再松手，窗口不越拖越大，落地不向左偏移', async () => {
   const { rect, cursor, messages, emit, tick } = await client({ dpi: 1.5, x: 1600 })

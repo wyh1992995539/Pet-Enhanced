@@ -84,7 +84,9 @@ const ACTIONS = {
       // 到点/进程退出自动松开，绝不永久锁死）。老 ctx 没有 pinCursor 桥就只追不按。
       if (typeof ctx.pinCursor === 'function') {
         const c = ctx.cursor()
-        if (c) await ctx.pinCursor(Math.round(c.x), Math.round(c.y), THRESHOLDS.CHASE_HOLD_MS)
+        if (c && await ctx.pinCursor(Math.round(c.x), Math.round(c.y), THRESHOLDS.CHASE_HOLD_MS) === false) {
+          return { status: 'failed', reason: 'move-interrupted' }
+        }
       }
       return { status: 'played', reason: '' }
     },
@@ -844,17 +846,20 @@ function isTeasing(samples, box, now, opts) {
 /** 摸摸判定：最近 dwell 窗口内的样本全部落在身体盒内、累计时长 ≥ dwellMs、抖动 ≤ jitterPx。 */
 function isPatting(samples, box, now, opts) {
   const o = { ...THRESHOLDS, ...(opts || {}) }
-  const recent = (samples || []).filter((s) => s && now - s.t <= o.PAT_DWELL_MS)
-  if (recent.length < 2) return false
-  const span = now - recent[0].t
-  if (span < o.PAT_DWELL_MS) return false
+  // 主进程只记录位移，直到下一条样本前光标都在原处。回看时须包括窗口起点
+  // 当时生效的那个样本，不能要求轮询恰好命中起点，也不需要重复静止样本。
+  const cutoff = now - o.PAT_DWELL_MS
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
-  for (const s of recent) {
+  for (let i = (samples || []).length - 1; i >= 0; i--) {
+    const s = samples[i]
+    if (!s || !Number.isFinite(s.t) || s.t > now) continue
     if (!inBox(s.x, s.y, box)) return false // 中途出去了：不算持续摸
     minX = Math.min(minX, s.x); maxX = Math.max(maxX, s.x)
     minY = Math.min(minY, s.y); maxY = Math.max(maxY, s.y)
+    if (maxX - minX > o.PAT_JITTER_PX || maxY - minY > o.PAT_JITTER_PX) return false
+    if (s.t <= cutoff) return true
   }
-  return (maxX - minX) <= o.PAT_JITTER_PX && (maxY - minY) <= o.PAT_JITTER_PX
+  return false
 }
 
 /** 鼠标闲置判定：鼠标 lastMoveAt 之后一直没动 ≥ minutes 分钟。 */

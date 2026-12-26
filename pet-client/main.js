@@ -169,7 +169,7 @@ function pushAnimRate() {
   if (!win || win.isDestroyed()) return
   win.webContents.executeJavaScript(`window.__setAnimRate && window.__setAnimRate(${JSON.stringify(animRate)})`).catch(() => {})
 }
-let lastWorkKey = ''
+let lastWorkState = ''
 // 人物大小倍率（服务端 /config 的 scale，0.5~2.0）：整窗等比缩放 = setSize + setZoomFactor，
 // 布局（舞台/气泡/字体）随 zoom 一起缩，物理身体盒由 bodyBox 按窗口宽反推，天然对上。
 const BASE_W = 280, BASE_H = 430 // createWindow 的原始窗口尺寸（缩放的基准；BASE_H 只是「气泡全开」的上限）
@@ -212,7 +212,7 @@ async function refreshConfig() {
     if (cfg && cfg.ok) {
       const changed = JSON.stringify(pack) !== JSON.stringify(cfg.pack || null)
       pack = cfg.pack || null
-      focusOn = cfg.focus === true
+      setFocusMode(cfg.focus === true)
       applyScale(cfg.scale)
       releaseLand = cfg.releaseLand !== false
       // 参数化契约消费（坏值/缺字段一律回落默认，参考 releaseLand/petScale 的写法口径）：
@@ -232,6 +232,7 @@ async function refreshConfig() {
       teaseChase = cfg.teaseChase === true
       // 行为层配置：总开关 + 鼠标闲置分钟数 + 禁用清单，本地缓存，读不到用默认
       const b = cfg.behavior || {}
+      if (behaviorCfg.enabled && b.enabled === false) stopMover()
       behaviorCfg = {
         enabled: b.enabled !== false,
         idleCursorMinutes: Math.max(1, Number(b.idleCursorMinutes) || behaviorApi.THRESHOLDS.IDLE_CURSOR_MINUTES),
@@ -261,9 +262,7 @@ async function refreshConfig() {
       applyVoiceTalkHotkey()
       if (changed || !win.__packPushed) { win.__packPushed = true; pushPackToRenderer() }
       // 干活状态：/config 也带当前档位（客户端重启/漏事件时靠它对一次，不弹提示、不再提醒）
-      const key = `${(cfg.work && cfg.work.state) || ''}|${(cfg.work && cfg.work.task) || ''}`
-      if (key !== lastWorkKey) {
-        lastWorkKey = key
+      if ((cfg.work?.state || '') !== lastWorkState) {
         applyWork({ state: (cfg.work && cfg.work.state) || '', task: (cfg.work && cfg.work.task) || '', text: '', notify: false })
       }
     }
@@ -278,7 +277,7 @@ async function showBubble(text, mood, modality, anim, playbackId, purpose, tagOv
   // 标签：菜单「碎碎念」/ 定时碎碎念 / 干活结束各有各的标签，别都标成「主动来找你」
   const tag = tagOverride || BUBBLE_TAG[purpose] || ''
   const emo = emotionProfile && typeof emotionProfile === 'object' ? { valence: emotionProfile.valence ?? 0, arousal: emotionProfile.arousal ?? 0.4 } : null
-  const js = `window.__bubble && window.__bubble(${JSON.stringify(String(text || ''))}, ${JSON.stringify(String(mood || 'neutral'))}, ${secs}, ${JSON.stringify(String(anim || ''))}, ${JSON.stringify(String(playbackId || ''))}, ${JSON.stringify(tag)}, ${JSON.stringify(emo)}, ${big === true ? 'true' : 'false'})`
+  const js = `window.__bubble && window.__bubble(${JSON.stringify(String(text || ''))}, ${JSON.stringify(String(mood || 'neutral'))}, ${secs}, ${JSON.stringify(String(anim || ''))}, ${JSON.stringify(String(playbackId || ''))}, ${JSON.stringify(tag)}, ${JSON.stringify(emo)}, ${big === true ? 'true' : 'false'}, ${JSON.stringify(String(purpose || ''))})`
   try {
     const played = await win.webContents.executeJavaScript(js)
     // __bubble 返回实际起播的动画与回执号（没有可用素材时 anim 为空 → 不上报）
@@ -304,6 +303,7 @@ function applyWork(e) {
   const text = String(e.text || '')
   const task = String(e.task || '')
   if (win && !win.isDestroyed()) {
+    lastWorkState = state // 事件与配置轮询共用，避免同一段完成动画被轮询再次触发
     win.webContents.executeJavaScript(`window.__setWork && window.__setWork(${JSON.stringify(state)}, ${JSON.stringify(task)})`).catch(() => {})
   }
   if (!text) return
@@ -359,7 +359,7 @@ async function pollLoop() {
       if (firstBoot) cursor = null // 插件重启过：这一轮只对齐水位，不消费旧事件，下一轮取增量
       for (const e of data.events || []) {
         if (e.type === 'pack') { pack = null; win.__packPushed = false; refreshConfig(); continue }
-        if (e.type === 'work') { applyWork(e); continue }
+        if (e.type === 'work') { if (!firstBoot) applyWork(e); continue }
         // 服务端 voiceTalk 状态事件（listening/thinking/speaking/idle）：切桌宠气泡/动作，无窗无挂断 UI。
         // 去重：本地状态机已经在播同一状态时不要再弹一次（同一个气泡会闪一下 + 回执重复）；
         // 只有服务端报的状态与最近一次本地状态不同、或本地这一轮已结束时才补位显示。
@@ -382,8 +382,7 @@ async function pollLoop() {
         } else if (e.type === 'chatClose' && !firstBoot) {
           closeChatWin() // 关键字关闭（服务端兜底闸下发）
         } else if (e.type === 'focus') {
-          focusOn = e.enabled === true
-          if (focusOn) hideBubble()
+          setFocusMode(e.enabled === true)
         }
       }
       refreshConfig() // 便宜：跟着轮询节奏对齐包配置与素材路由（新放素材也能被发现）
@@ -663,8 +662,20 @@ const MOVE_SPEED_PX_S = 50         // 默认速度 = 散步（只有 wander 用�
 // 注意：真正跑动的速度都在 behavior.js 的 THRESHOLDS：RUN 150 / WANDER 50 / 叼鼠标 400·250。
 const MOVE_MAX_MS = 90_000         // 单次移动兜底：50px/s 走满 3840 宽屏 ≈77s，留余量
 let mover = null // 中断行为移动时同时结束动画、释放指针并通知行为执行器。
+let cancelPin = null
 function stopMover() {
   if (mover) mover.cancel()
+  cancelPin?.()
+}
+function setFocusMode(enabled) {
+  if (enabled && !focusOn) {
+    stopMover()
+    hideBubble()
+  }
+  focusOn = enabled
+}
+function desktopVisible() {
+  return win && !win.isDestroyed() && win.isVisible()
 }
 // 跑动动画：移动期间循环播「原地漂浮踏步」，停下/被甩飞时收。渲染页里做循环（见 index.html）。
 // 为什么要在主进程解析：渲染页的素材表键是**文件 id**（anim-021），中文名只存在于 manifest；
@@ -717,7 +728,7 @@ function stepToward(from, to, speedPxS, dtMs) {
 }
 function moveWindowTo(getTarget, opts) {
   const o = opts || {}
-  if (drag || !win || win.isDestroyed()) return Promise.resolve(false)
+  if (drag || thrower || !desktopVisible()) return Promise.resolve(false)
   stopThrow() // 与甩抛互斥
   if (o.carry) ensureCursorHelper() // 叼鼠标：提前把光标助手叫醒（首次编译要 ~1s，别等第一帧）
   const t0 = Date.now()
@@ -781,14 +792,15 @@ function moveWindowTo(getTarget, opts) {
         lastDbgAt = now
         debugIconLog({ kind: 'move', phase: 'step', x, y, gx, gy, dist: Math.round(dist), stopPx, speed, left: maxMs - (now - t0) })
       }
-      if (dist <= stopPx || now - t0 > maxMs) {
+      if (now - t0 > maxMs) return done(false) // 系统挂起或追踪超时，留在当前位置
+      if (dist <= stopPx) {
         // 收尾：把最后一小步贴上去（仍做一次位置变更检查）
         const key = gx + ',' + gy
-        if (key !== lastPos) { lastPos = key; setWinPos(gx, gy) }
-        debugIconLog({ kind: 'move', phase: 'snap', x, y, gx, gy, dist: Math.round(dist), timedOut: now - t0 > maxMs })
+        if (key !== lastPos && !setWinPos(gx, gy)) return done(false)
+        debugIconLog({ kind: 'move', phase: 'snap', x, y, gx, gy, dist: Math.round(dist) })
         // 叼着鼠标走：终点也要把指针按到最终身体中心，免得停在半路
         if (o.carry) pinCursorAtDip(gx + b.offsetX + b.width / 2, gy + b.offsetY + b.height / 2)
-        return done(now - t0 <= maxMs)
+        return done(true)
       }
       if (!animOn) { animOn = true; startMoveAnim() } // 开始走了：循环播「原地漂浮踏步」
       // 匀速 + 时间步进：单帧最多走 speed*dt；dt 夹到 64ms，防系统卡顿后一帧跳一大截
@@ -1015,9 +1027,8 @@ function pinCursorAtDip(x, y) {
     return clipped
   }
   if (helperWrite(cmd)) return true
-  ensureCursorHelper().then((proc) => { // 冷启动：这一帧赶不上，下一帧就能用上
-    if (proc) helperWrite(cmd)
-  })
+  // 冷启动期间跳过本帧。旧位置排队写入会在松口或手动拖动后重新夹住指针。
+  ensureCursorHelper()
   return false
 }
 /** 按住鼠标（追到后 5 秒）：夹住 + 每 40ms 回中，用户拖不出去、也不会闪回。到点必释放。
@@ -1027,23 +1038,27 @@ function pinCursor(x, y, ms) {
   if (!total || !Number.isFinite(x) || !Number.isFinite(y)) return Promise.resolve(false)
   const p = dipToPhysical(x, y)
   const viaKoffi = loadKoffi()
-  return ensureCursorHelper().then(() => new Promise((resolve) => {
+  return new Promise((resolve) => {
     const t0 = Date.now()
-    const useHelper = Boolean(cursorHelper && cursorHelper.proc)
     let timer = null
     let legacyBusy = false
-    const done = () => {
+    const cancel = () => done(false)
+    cancelPin = cancel
+    const done = (ok = true) => {
+      if (cancelPin !== cancel) return
+      cancelPin = null
       clearTimeout(timer)
-      releaseCursorClip()
-      resolve(true)
+      if (timer) releaseCursorClip()
+      resolve(ok)
     }
     const tick = () => {
+      if (cancelPin !== cancel) return
       if (Date.now() - t0 >= total) return done()
       if (viaKoffi) {
         clipCursorTo(p.x, p.y)
         try { viaKoffi(p.x, p.y) } catch {}
         timer = setTimeout(tick, 40)
-      } else if (useHelper) {
+      } else if (cursorHelper?.proc) {
         helperWrite(`[Cur]::Pin(${Math.round(p.x)},${Math.round(p.y)},${CLIP_HALF_PX})`)
         timer = setTimeout(tick, 40)
       } else if (!legacyBusy) { // 慢路径：一次 spawn ≈390ms，只能低频拉回（能被拖出去再拽回）
@@ -1054,18 +1069,24 @@ function pinCursor(x, y, ms) {
         timer = setTimeout(tick, 60)
       }
     }
-    tick()
-  }))
+    ensureCursorHelper().then(tick)
+  })
 }
-// ---------- 素材按候选名点播（叼/得逞这类动作动画）：包文件名里模糊找，找不到静默 false ----------
-function playAnimByNames(cands) {
-  const files = loadPackMeta().files || []
-  const strip = (f) => String(f).replace(/\.webm$/i, '')
+// 默认包文件名只有编号，中文名与右键菜单共用 manifest。旧包也支持直接按文件名点播。
+function *candidateAnims(cands) {
+  const { manifest, files } = loadPackMeta()
+  const ids = new Set(files.filter(f => /\.webm$/i.test(f)).map(f => f.slice(0, -5)))
+  const names = Object.entries(manifest).filter(([, id]) => ids.has(id))
+  for (const id of ids) names.push([id, id])
   for (const c of cands || []) {
-    const hit = files.find((f) => strip(f) === c) || files.find((f) => strip(f).includes(c))
-    if (hit && playAnimById(strip(hit))) return Promise.resolve(true)
+    if (typeof c !== 'string' || !c) continue
+    const hit = names.find(([label]) => label === c) || names.find(([label]) => label.includes(c))
+    if (hit) yield hit[1]
   }
-  return Promise.resolve(false)
+}
+async function playAnimByNames(cands) {
+  for (const id of candidateAnims(cands)) if (await playAnimById(id)) return true
+  return false
 }
 // ---------- 桌面图标定位（只读，绝不写桌面）三级回退：
 //   ① koffi：FindWindow('Progman')→FindWindowEx('SHELLDLL_DefView')→FindWindowEx('SysListView32')，
@@ -1700,7 +1721,8 @@ const behaviorCtx = () => ({
     if (!win || win.isDestroyed()) return null
     const [w, h] = winSizeDip()
     const b = bodyBox(w, h)
-    const area = screen.getPrimaryDisplay().workArea
+    const [x, y] = win.getPosition()
+    const area = screen.getDisplayNearestPoint({ x: Math.round(x + w / 2), y: Math.round(y + h / 2) }).workArea
     // 返回的是**身体中心**的可达点（moveWindowTo 现在按身体中心对齐）：
     // 活动范围四边各内缩半个身体，from 也换算成身体中心再算「走得够不够远」
     const box = {
@@ -1754,6 +1776,13 @@ const SELF_SAY_ACTIONS = new Set(['say'])
 const HOUSE_MAIN_ACTIONS = new Set(['enter_house'])
 async function handleBehavior(e) {
   const action = String((e && e.action) || '')
+  const paused = e?.force !== true && (focusOn || !behaviorCfg.enabled)
+  const unavailable = !HOUSE_MAIN_ACTIONS.has(action) && !desktopVisible()
+  if (paused || unavailable || ((drag || thrower) && action !== 'say')) {
+    const reason = paused ? 'paused' : unavailable ? 'hidden' : 'busy'
+    apiPost('/playback', { playbackId: e?.playbackId || '', action, status: 'refused', reason })
+    return { status: 'refused', reason }
+  }
   if (HOUSE_MAIN_ACTIONS.has(action)) return handleHouseBehavior(e)
   // 台词优先级：AI 给的 > 动作默认台词。**每次动作都要顶气泡**——否则主人只看见她在动，
   // 不知道她要干什么（尤其面板「试一下」和本地反应层：点击/勾引/摸摸根本不经过服务端）。
@@ -1761,7 +1790,7 @@ async function handleBehavior(e) {
   const sayText = SELF_SAY_ACTIONS.has(action)
     ? ''
     : String((e && e.say) || '').trim() || String(def.say || '').trim()
-  if (sayText) showBubble(sayText, e.mood, '', '', '', 'behavior', '行为')
+  if (sayText) showBubble(sayText, e.mood, '', '', '', action === 'idle_anim' ? action : 'behavior', '行为')
   // playbackId 随 params 透传（icon/act 契约要求带回执号，服务端用它对上回执）
   const params = { ...((e && e.params) || {}), playbackId: (e && e.playbackId) || '' }
   const res = await behaviorApi.execute(action, params, behaviorCtx())
@@ -1785,6 +1814,7 @@ let cursorSamples = []     // [{x,y,t}] 升序
 let lastCursorMoveAt = Date.now()
 const reactionLastAt = {}  // kind → 时间戳（冷却）
 function react(kind, run, detail) {
+  if (focusOn || !behaviorCfg.enabled || !desktopVisible()) return false
   const now = Date.now()
   if (!behaviorApi.canReact(reactionLastAt[kind], now)) return false
   reactionLastAt[kind] = now
@@ -1795,10 +1825,11 @@ function react(kind, run, detail) {
   return true
 }
 setInterval(() => {
-  if (!behaviorCfg.enabled) return
-  if (drag) { cursorSamples = []; lastCursorMoveAt = Date.now(); return }
-  if (focusOn) { cursorSamples = []; return } // 专注模式：整个反应层暂停
-  if (!win || win.isDestroyed()) return
+  if (!behaviorCfg.enabled || focusOn || drag || thrower || mover || cancelPin || !desktopVisible()) {
+    cursorSamples = []
+    lastCursorMoveAt = Date.now()
+    return
+  }
   let p = null
   try { p = screen.getCursorScreenPoint() } catch { return }
   const now = Date.now()
@@ -1813,8 +1844,8 @@ setInterval(() => {
   if (behaviorApi.isPatting(cursorSamples, box, now)) {
     // 摸摸是反应层动作，不走 behavior 事件，气泡得自己顶——不然只看见她在蹭，不知道为啥
     react('pat', () => {
-      showBubble('（被摸到了…）', '', '', '', '', 'behavior', '行为')
-      return playAnimByNames(['蹭', '贴贴', '摸摸', 'pat'])
+      const [anim] = candidateAnims(['蹭', '贴贴', '摸摸', 'pat'])
+      return showBubble('（被摸到了…）', '', '', anim, '', 'pat', '行为')
     }, { dwellMs: behaviorApi.THRESHOLDS.PAT_DWELL_MS })
   } else if (teaseChaseEnabled() && behaviorActionEnabled('chase_cursor') && behaviorApi.isTeasing(cursorSamples, box, now)) {
     react('tease', () => handleBehavior({ action: 'chase_cursor' }), { note: '主人在旁边快速晃鼠标勾引' })
@@ -1864,6 +1895,8 @@ function endDragSession(isClick) {
   if (!win || win.isDestroyed()) return
   // 先补上拖动期间暂缓的气泡尺寸，再从当前脚底位置初始化抛物线。关闭落地也须补贴。
   applyFitWindow(true)
+  // 点击信号比松手先到，等两边都确认没有拖动后才消耗反应冷却。
+  if (d.click && isClick && !d.moved && chaseOnClick()) return
   if (!releaseLand) return // 松手落地关：停在哪就在哪（与旧 pet:throw 拦截口径一致）
   const trail = physics.trimTrail(d ? d.trail : [], Date.now())
   const v = isClick && !d.moved ? null : physics.estimateReleaseVelocity(trail, Date.now(), effectivePhysics())
@@ -1912,14 +1945,21 @@ ipcMain.on('pet:drag-move', () => { if (drag) drag.lastSeen = Date.now() }) // �
 ipcMain.on('pet:drag-end', (_e, isClick) => endDragSession(isClick === true))
 ipcMain.on('pet:throw', (_e, { vx, vy }) => {
   // 「松手落地」关掉：松手停在哪就在哪 —— 甩抛与原地掉落（vx=vy=0）一并拦下
-  if (!releaseLand) return
+  if (drag || !releaseLand) return
   startThrow(Number(vx) || 0, Number(vy) || 0)
 })
 ipcMain.on('pet:throw-stop', () => stopThrow())
 // 反应层①点击桌宠：渲染页单击（位移 <6px）上报 → 撒娇动画（渲染页 click 池已播）+ 追鼠标（带冷却）
 // 2026-11-01：追鼠标被禁用时只保留渲染页自己的点击动画，不再追/抓鼠标。
 // 1.0.14：petClickChase 开关（面板六键，默认关）也拦这条——关 = 点了只播点击动画，不扑鼠标。
-ipcMain.on('pet:click', () => { if (clickChaseEnabled() && behaviorActionEnabled('chase_cursor')) react('click', () => handleBehavior({ action: 'chase_cursor' }), { note: '主人点了桌宠' }) })
+function chaseOnClick() {
+  return react('click', () => handleBehavior({ action: 'chase_cursor' }), { note: '主人点了桌宠' })
+}
+ipcMain.on('pet:click', () => {
+  if (!clickChaseEnabled() || !behaviorActionEnabled('chase_cursor')) return
+  if (drag) drag.click = true
+  else if (!thrower) chaseOnClick()
+})
 // 渲染页命中检测：true=鼠标在宠物/气泡上（恢复窗口交互），false=在透明区（放行点击）
 ipcMain.on('pet:hit', (_e, hit) => {
   if (!win || win.isDestroyed()) return
@@ -2047,18 +2087,19 @@ function openPanel() {
     win?.webContents.executeJavaScript(`window.__whisper && window.__whisper(${JSON.stringify('面板在浏览器标签 ' + (h ? h.baseUrl : '127.0.0.1') + ' 里～')})`).catch(() => {})
   })
 }
-/** 查看余额（2026-11-07 新增菜单项）：走插件 GET /ext/pet/balance（服务端带 60s 内存缓存）。
- *  契约：{ ok:true, text:'余额 ¥xx.xx（已用 ¥yy）' } 或 { ok:false, reason }。失败/没连上一律兜底文案。
- *  展示走大字气泡（big=true，少爷反馈：余额太小看不清）：第一行只留余额，「已用」换行放第二行。 */
+/** 查看余额。兼容数值和预排版文案，失败时优先显示服务端的提示。 */
 async function showBalance() {
   let text = '余额暂时查不到'
   let big = false
   try {
-    const d = await apiGet('/ext/pet/balance')
+    const d = await apiGetAny('/balance')
     if (d && d.ok === true && d.text) {
       text = String(d.text).replace(/（(已用[^）]*)）/g, '\n$1') // '余额 ¥x（已用 ¥y）' → '余额 ¥x\n已用 ¥y'
       big = true
-    }
+    } else if (d?.ok === true && d.balance != null) {
+      text = `钱包余额：${d.balance} ${d.currency || 'CNY'}`
+      big = true
+    } else if (d?.message) text = String(d.message)
   } catch {}
   showBubble(text, '', 'text', '', '', 'behavior', '余额', null, big)
 }
@@ -2111,21 +2152,11 @@ ipcMain.on('pet:menu', () => {
     { label: houseAlive() ? '到屋外玩' : '回小屋', click: toggleHouse },
     { label: '回到初始位置', click: goHome },
     ...(actionSub ? [actionSub] : []),
-    // 「查看余额」（1.0.14，petShowBalance 开才显示）：走服务端 /balance 拿 { balance, currency }，
-    // 气泡展示（showBubble 是既有气泡通道）；拿不到 key / 请求失败时服务端回 ok:false，气泡显示友好文案。
-    ...(balanceEnabled ? [{
-      label: '查看余额',
-      click: async () => {
-        const r = await apiGetAny('/balance')
-        if (r && r.ok) showBubble(`钱包余额：${r.balance} ${r.currency || 'CNY'}～`, 'happy', '', '', '', '', '')
-        else showBubble((r && r.message) || '暂无法获取余额', 'neutral', '', '', '', '', '')
-      },
-    }] : []),
     { label: '收起气泡', click: hideBubble },
     ...(balanceEnabled ? [{ label: '查看余额', click: showBalance }] : []), // /config 的 balanceEnabled 控制显隐（缺省 true）
     { type: 'separator' },
     { label: '打开面板', click: openPanel },
-    { label: focusOn ? '关闭专注模式' : '开启专注模式', click: () => { focusOn = !focusOn; apiPost('/focus', { enabled: focusOn, source: 'pet-menu' }) } },
+    { label: focusOn ? '关闭专注模式' : '开启专注模式', click: () => { setFocusMode(!focusOn); apiPost('/focus', { enabled: focusOn, source: 'pet-menu' }) } },
     { label: '隐藏桌宠', click: () => win?.hide() },
     { type: 'separator' },
     ...desktopMenuItems(),
@@ -2581,7 +2612,11 @@ function createWindow() {
     loadRetryLeft--
     try { win.loadFile(path.join(__dirname, 'index.html')) } catch {}
   })
-  win.webContents.on('did-finish-load', () => { loadRetryLeft = 2 }) // 加载成功：重试余量回满
+  win.webContents.on('did-finish-load', () => {
+    loadRetryLeft = 2
+    win.__packPushed = false
+    lastWorkState = ''
+  })
   win.once('ready-to-show', () => { clampWindowToArea(); pushPackToRenderer(); pushAnimRate() })
   win.on('show', () => { clampWindowToArea(); stopThrow() }) // 重新显示时确保回到屏幕内、且没有残留的飞行循环
   win.on('hide', () => { stopThrow(); stopDrag() }) // 隐藏/关窗时拖拽循环也要停：stopDrag 不依赖 win，先清再置 null 都安全

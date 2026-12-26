@@ -324,7 +324,7 @@ test('白屏自愈②：did-fail-load 主框架重试 ≤2、-3 放行、did-fin
   assert.match(fail[0], /loadRetryLeft <= 0\) return/, '重试余量耗尽就停（≤2，不无限重试）')
   assert.match(fail[0], /loadRetryLeft--/, '重试一次扣一次')
   assert.match(fail[0], /win\.loadFile\(/, '失败重试走 loadFile')
-  assert.match(s, /win\.webContents\.on\('did-finish-load', \(\) => \{ loadRetryLeft = 2 \}\)/, 'did-finish-load 成功后计数回满')
+  assert.match(s, /win\.webContents\.on\('did-finish-load', \(\) => \{\s*loadRetryLeft = 2\s+win\.__packPushed = false\s+lastWorkState = ''\s*\}\)/, '加载成功后重置重试计数并重新同步素材和工作档位')
   assert.match(s, /let loadRetryLeft = 2/, '初始重试余量 = 2')
   assert.match(s, /kind:\s*'load-fail'/, '加载失败走 debugIconLog 留痕')
 })
@@ -360,7 +360,7 @@ test('小屋兜底② house.html：错误层元素（#fatal/#fatal-text）与样
 test('大字气泡：__bubble/showBubble 带 big 参数，#bubble.big 17px，余额传 big、hide 移除类', () => {
   const s = src('index.html')
   // 渲染侧：__bubble 收 big，toggle 到 #bubble.big；hide 时移除（大字号不漏给下一条普通气泡）
-  assert.match(s, /__bubble = \(t, mood, secs, anim, playbackId, tag, emo, big\)/, '__bubble 第 8 参 big')
+  assert.match(s, /__bubble = \(t, mood, secs, anim, playbackId, tag, emo, big, purpose\)/, '__bubble 第 8 参 big，第 9 参标明气泡用途')
   assert.match(s, /bubble\.classList\.toggle\('big', big === true\)/, 'big===true 才进大字模式（不传不变）')
   assert.match(s, /bubble\.classList\.remove\('big'\)/, '气泡 hide 时移除 big 类')
   const css = styleBlock(s)
