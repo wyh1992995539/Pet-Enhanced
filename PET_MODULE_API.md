@@ -263,6 +263,8 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
 - **回合归属**：独立后台回合 `api.think(prompt, { key:'petChat', noTools })`，工作区单独成条
   （`桌宠 · 对话框（主人找她聊）`），与碎碎念 / behavior / chatBehavior 互不抢会话；并发锁独立
   （`petChatBusy`），上一句没答完拒收新句（客户端提示「她在想上一句」）。
+- **最近经历**。文字和对讲按当前人格调用 `memory.recentEvents(24, 4)`，补上 Aurabot 1.3.4 在 `recallHint` 中排除的最近经历。
+  只把通过身份与隐私检查的经历摘要放进本轮提示词。无此接口时仍可检索旧记忆。经历不占用近期对话的 8 条名额，也不回写到记忆库。
 - **私聊记忆**。文字和对讲以主人私聊身份调用 `memory.recallHint`。成功回复后由 `memory-facts.mjs` 筛选主人本轮自述，
   写入 `memory.add({ about: ownerQQ, chatId: 'private:' + ownerQQ, source: 'auto', tags: ['桌宠', 渠道] })`。
   渠道为「对话框」或「语音对讲」。文字模型的 `[记]` 仅辅助挑选能与原话核对的自述。语音在合成成功且未取消后才写入。
