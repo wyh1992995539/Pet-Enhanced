@@ -12,9 +12,12 @@
 //   · 端口漂移：baseUrl 失败或轮询出错都会重读 host.json 再试。
 //   · 窗口：置顶、透明无边框、主进程权威拖拽（pet:drag-start/move/end，2026-11-07）+ 甩抛（physics.js，P3）、托盘退出、单实例锁。
 
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut, shell, session } = require('electron')
-const fs = require('node:fs')
 const path = require('node:path')
+const desktopLink = require('./desktop-link.cjs').takeDesktopLink(process, path.join(__dirname, '..'))
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut, shell, session } = require('electron')
+const activeInstance = app.requestSingleInstanceLock() && (!desktopLink || desktopLink.isAlive())
+if (!activeInstance) app.quit() // 第二个实例或启动途中 DSH 已退出，不记录“手动停止”。
+const fs = require('node:fs')
 const { execFile, spawn } = require('node:child_process')
 // 崩溃保险丝（小屋联调期加）：未捕获异常/拒绝写进 app-crash.log 再退出——
 // 以前这些只会进被丢弃的 stderr，客户端悄悄没了连个遗言都没有，没法排查。
@@ -48,8 +51,6 @@ const metaApi = packmeta || {
 const HOST_FILE = process.env.AURABOT_PET_HOST || path.join(__dirname, '..', 'host.json')
 const POLL_WAIT_MS = 25_000
 const FETCH_TIMEOUT_MS = 40_000
-
-if (!app.requestSingleInstanceLock()) app.quit() // 单实例锁
 
 let win = null
 let tray = null
@@ -317,6 +318,19 @@ function hideBubble() {
 
 // ---------- 长轮询主循环 ----------
 let running = true
+if (activeInstance && desktopLink) {
+  const ownerTimer = setInterval(() => {
+    if (desktopLink.isAlive()) return
+    clearInterval(ownerTimer)
+    running = false
+    app.quit()
+  }, 1000)
+  ownerTimer.unref()
+  app.once('will-quit', () => {
+    clearInterval(ownerTimer)
+    desktopLink.clearProcess()
+  })
+}
 let hadError = false // 上一轮轮询失败过：重连成功后强制重推素材表（见下）
 async function pollLoop() {
   let attempt = 0
@@ -1985,6 +1999,30 @@ async function showBalance() {
   } catch {}
   showBubble(text, '', 'text', '', '', 'behavior', '余额', null, big)
 }
+// 只控制下次 DSH 启动。关闭自启后仍可从面板启动，手动启动也跟随 DSH 退出。
+function desktopMenuItems() {
+  if (!desktopLink) return []
+  const checked = desktopLink.autoStart()
+  return [{
+    label: '随 DSH 自动启动', type: 'checkbox', checked,
+    click(item) {
+      try { desktopLink.setAutoStart(item.checked) }
+      catch {
+        item.checked = checked
+        showBubble('没能保存自启设置，请检查桌宠数据目录的写入权限。', '', 'text', '', '', '', '桌宠')
+      }
+      applyTrayMenu()
+    },
+  }]
+}
+
+function quitPet() {
+  try { desktopLink?.markStopped() }
+  catch { console.warn('未能记录本次手动停止，重载插件后桌宠可能再次启动。') }
+  running = false
+  app.quit()
+}
+
 ipcMain.on('pet:menu', () => {
   if (!win || win.isDestroyed()) return
   const { manifest, cfg } = loadPackMeta()
@@ -2027,7 +2065,8 @@ ipcMain.on('pet:menu', () => {
     { label: focusOn ? '关闭专注模式' : '开启专注模式', click: () => { focusOn = !focusOn; apiPost('/focus', { enabled: focusOn, source: 'pet-menu' }) } },
     { label: '隐藏桌宠', click: () => win?.hide() },
     { type: 'separator' },
-    { label: '退出桌宠', click: () => { running = false; app.quit() } },
+    ...desktopMenuItems(),
+    { label: '退出桌宠', click: quitPet },
   ])
   menu.popup({ window: win })
 })
@@ -2501,14 +2540,16 @@ function applyTrayMenu() {
       ...(chatCfg.enabled ? [{ label: chatWinAlive() ? '关闭对话框' : '打开对话框', click: toggleChat }] : []),
       { label: '收起气泡', click: hideBubble },
       { type: 'separator' },
-      { label: '退出桌宠', click: () => { running = false; app.quit() } },
+      ...desktopMenuItems(),
+      { label: '退出桌宠', click: quitPet },
     ]))
   } catch (e) { console.error('托盘菜单刷新失败（不影响气泡）：', e.message) }
 }
 function createTray() {
   try {
+    // 16×16 爪印。内嵌 PNG，独立客户端和本机客户端都能显示托盘入口。
     const img = nativeImage.createFromBuffer(Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAEUlEQVR42mNk+M9Qz4AFMGETAG1hCQeukhTbAAAAAElFTkSuQmCC', 'base64'))
+      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAYUlEQVR4nGNgoDb4DwXEimMo4uzpAmNkxbjEqWcAsvNgirEZgKwGLo/NdGwK0S2AqyfV2VjF0QWR+bjEMcLiPxJA14xuCM6YwKeZYDQSo5lgVFLdAHwBitMb2AIKl/jgAABRb5NE62Q1wAAAAABJRU5ErkJggg==', 'base64'))
     tray = new Tray(img)
     tray.setToolTip('Aurabot 桌宠')
     applyTrayMenu()
@@ -2516,7 +2557,7 @@ function createTray() {
 }
 
 app.on('second-instance', () => { if (win) { win.show(); win.focus() } })
-app.whenReady().then(() => {
+if (activeInstance) app.whenReady().then(() => {
   // Windows 上没设 AppUserModelID 时系统通知会被静默丢掉（完工提醒依赖它）
   try { app.setAppUserModelId('com.aurabot.pet') } catch {}
   // ---------- 麦克风权限：只对语音对讲隐藏窗、且仅在录音期间放行 media ----------

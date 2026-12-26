@@ -604,7 +604,7 @@ test('download()：把 pet-client 模板生成到数据目录 app/（含 physics
   const env = startModule()
   const r = await env.exports.download()
   assert.equal(r.ok, true)
-  for (const f of ['main.js', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'README.md']) {
+  for (const f of ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'README.md']) {
     assert.ok(existsSync(join(r.dir, f)), `${f} 已生成`)
   }
   const host = JSON.parse(readFileSync(join(dirname(r.dir), 'host.json'), 'utf8'))
@@ -694,7 +694,7 @@ test('clientStatus：手改 app/main.js → changed 点名，但不谎报「跑�
 
 /** 与模块 clientTemplate/installedSig 同算法：算 app/ 现状的模板签名（模拟「旧版模板生成时的凭据」）。 */
 function appSig(app) {
-  const names = ['main.js', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js']
+  const names = ['main.js', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
   const files = names.map((f) => {
     try { return { name: f, hash: createHash('sha1').update(readFileSync(join(app, f))).digest('hex').slice(0, 12) } } catch { return null }
   }).filter(Boolean)
@@ -709,6 +709,7 @@ test('autoRegenClient：升级后 app/ 未被手改 → 模块重启时自动重
   // 模拟 1.0.19 生成的客户端：旧入口、没有包清单，签名与这份旧内容一致。
   writeFileSync(join(app, 'main.js'), '// 旧版 main.js\n')
   unlinkSync(join(app, 'package.json'))
+  unlinkSync(join(app, 'desktop-link.cjs'))
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
   const st = env.exports.clientStatus()
   assert.equal(st.outdated, true, '升级后模板与凭据签名不一致 = outdated')
@@ -720,6 +721,21 @@ test('autoRegenClient：升级后 app/ 未被手改 → 模块重启时自动重
   const st2 = env.exports.clientStatus()
   assert.equal(st2.healthy, true, st2.message)
   assert.equal(st2.generatedSig, st2.sig, '生成凭据已跟上新模板')
+})
+
+test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留原始用户数据', async () => {
+  const env = startModule()
+  await env.exports.download()
+  const app = env.api.dataDir('app')
+  unlinkSync(join(app, 'desktop-link.cjs'))
+  writeFileSync(join(app, 'main.js'), '// 原版入口\n')
+  writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
+  const prefs = env.api.dataDir('pet-enhanced.json')
+  writeFileSync(prefs, '{"autoStart":false}')
+  const upgraded = startModule()
+  assert.equal(upgraded.exports.clientStatus().healthy, true)
+  assert.deepEqual(readFileSync(join(app, 'desktop-link.cjs')), readFileSync(join(MODULE_DIR, 'pet-client', 'desktop-link.cjs')))
+  assert.equal(readFileSync(prefs, 'utf8'), '{"autoStart":false}')
 })
 
 test('autoRegenClient：手改过的过期 app/ → 绝不自动覆盖，维持面板提示', async () => {
@@ -2191,6 +2207,7 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
     ptr += 46 + nameLen + zip.readUInt16LE(ptr + 30) + zip.readUInt16LE(ptr + 32)
   }
   assert.ok(names.includes('main.js'), '必须含 main.js')
+  assert.ok(names.includes('desktop-link.cjs'), '下载包必须含客户端引用的桌宠联动文件')
   assert.ok(names.includes('package.json'), '下载包必须含 CommonJS 包清单')
   assert.ok(names.includes('host.json'), '必须含内嵌 host.json')
   assert.equal(names.some((n) => n.includes('node_modules')), false, '不得把 node_modules（electron.exe 等）打进包')
@@ -2292,7 +2309,7 @@ test('1.0.14：defaults 与 /config 下发甩抛物理与互动开关；坏值�
   // 版本三处同步：module.json 与 index.mjs 一起升（以 module.json 为准比对，免得每次升版本都改测试）
   const modVersion = JSON.parse(readFileSync(join(MODULE_DIR, 'module.json'), 'utf8')).version
   assert.equal(mod.version, modVersion)
-  assert.match(modVersion, /^\d+\.\d+\.\d+$/)
+  assert.match(modVersion, /^\d+\.\d+\.\d+(?:-enhanced\.\d+)?$/)
 
   const cfg = await env.call('/config')
   assert.equal(cfg.status, 200)

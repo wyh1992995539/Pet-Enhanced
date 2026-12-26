@@ -4,19 +4,26 @@
 > 移植自 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（作者 PC2005-cloud，代码 MIT）——**不是自研**。
 > 本仓库只做「接进 Aurabot 模块体系」的适配层。形象/动画素材是 CC BY-NC-SA 4.0，不随本仓库分发——
 > 插件启动时从独立素材仓库 dsh-aurabot-qq-mods **自动下载落位**（见 §6 素材来源）。
-> 完整署名见仓库根 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
+> 完整署名见仓库根 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
-> 给三个读者：面板/前端（agent C）、桌宠 Electron 客户端、以及产出主动发言的
-> purpose（目的引擎）模块。通信只有 HTTP 长轮询（`api.route` 没有 WebSocket/SSE）。
-> 本模块已注册为**内置模块**（src/modules/pet/，收口进 src/modules/index.js 的 BUILTINS）：
-> 内置模块 route 无前缀，所有接口挂在 **`/aurabot/api/*`** 下。
+## 增强版的连接和启停
+
+模块沿用 `pet` ID 和 Aurabot V1 的接口。第 3 节列出的是**宿主接口**，供面板和原有集成使用。Windows 版 DSH 的本机客户端另用独立回环端口，以便持桌宠令牌的 Electron 无需面板登录会话。
+
+- 本机接口只绑定 `127.0.0.1`，由系统分配端口，仅接受匹配的 Host 和桌宠令牌，拒绝代理头。允许的客户端路径与方法见 [local-transport.mjs](local-transport.mjs)。安装、升级、打包、启动、停止操作只保留在宿主端。令牌过期或轮换后，旧令牌不能继续使用。
+- 配置了远端地址时沿用上游直连方式。其他宿主使用上游 Web 端口发现流程。
+- Windows DSH 启动已生成且未被改写的客户端时，自动和手动入口都向 Electron 传递 `AURABOT_PET_DESKTOP_PID`、`AURABOT_PET_SESSION`。客户端观察桌面主进程，托盘和最小化无需特殊处理。插件卸载时释放自身的本机端口，不主动关闭客户端。
+- 会话标识由桌面主进程 PID 和创建时间组成。系统限制查询创建时间时退化为 PID 加固定后缀，极少数 PID 被重用的情况下可能需要手动启动一次。
 
 ## 1. 数据目录（全部在模块名下 `modules-data/pet/`；模块文件夹本身禁写数据——会被拍快照）
 
 | 路径 | 内容 |
 |---|---|
-| `host.json` | 桌宠发现文件：`{version:1, baseUrl:"http://127.0.0.1:<端口>", token, api:"/aurabot/api", pluginVersion, updatedAt}`。setup 时写一次 + 每 120 秒刷新。**baseUrl 端口有两个来源**：宿主启动时经 `setWebPort(port)` 注入（host.js 读 `ctx.webServer.port`，主路径）；每次请求从 Host 头学习（漂移纠正）。**端口未知时 baseUrl 写 `null`**（客户端 readHost 对非法 baseUrl 直接等待，绝不写假的 `:0` —— 那会让客户端连不上、学不到 Host 头，形成自举死锁） |
-| `host-token` | 令牌：32~80 位 hex，生成一次永久复用 |
+| `host.json` | 包含 `version`、`baseUrl`、`token`、`api`、`pluginVersion`、`updatedAt`。本机端口未就绪时 `baseUrl` 为 `null`，监听成功后写入实际回环地址。 |
+| `pet-enhanced.json` | `autoStart` 布尔值，文件不存在时默认开启。重新生成客户端保留此文件。 |
+| `pet-stopped.json` | 手动停止时记录 `session`，同一 DSH 会话重载插件时不再自启。 |
+| `process.json` | 启动检查通过后记录 `pid`、`startedAt`，联动启动另含 `desktopPid`、`session`。 |
+| `host-token` | 桌宠鉴权令牌，沿用原有轮换及有效期规则。 |
 | `focus.json` | 专注模式：`{enabled, updatedAt, source}`。**读不到 / 坏了 / enabled≠true 一律按关闭**（fail-open，不 crash） |
 | `voice/<sha1>.wav` | TTS 产物转存（推气泡前**即刻**从 voice-cache 拷入：voice-cache 24h 清理不能直接指给客户端）；>24h 自动清理 |
 | `app/` | Electron 客户端生成目录（`POST /client/install` 或面板「下载客户端」从模块自带 pet-client 模板拷入：main.js / preload.js / index.html / physics.js / README.md） |
@@ -53,7 +60,7 @@
 | POST | `/client/install` | 把模块自带 `pet-client/` 生成到 `app/`，返回 `{ok, dir, files, message}` |
 | POST | `/electron-install` | 两档自动安装（已装则跳过并提示）：① 有 npm-cli.js 和客户端 `package.json` → 在 `app/` 下用 `npm install --no-save electron@<固定版本>`（注入 `ELECTRON_MIRROR=<electronMirror>`，默认 npmmirror，真机直连 github release 会 fetch failed；不走 shell），**npm 失败自动回退 ②**；② 没有 npm（DSH 自带运行时不带 npm-cli、目标电脑可能没装 Node）→ **zip 直装**：从同一镜像下载 electron 官方 zip（版本取 `app/package.json`），Node 自带 zlib 纯 JS 解压到 `app/node_modules/electron/dist/`（官方 zip 是扁平包，先解到临时目录认出 payload 根再搬进 `dist/`，与 npm 布局一致），零环境依赖。**解压/搬运/清理必须走 `original-fs`**（宿主是 Electron，主进程 `node:fs` 的 asar 补丁会把写 `resources/default_app.asar` 拦成 `Invalid package <path>`；详见下方「Electron 安装」）。返回进度摘要 |
 | POST | `/launch` | 分离进程启动 `electron.exe main.js`。**启动前必须清掉子进程环境的 `ELECTRON_RUN_AS_NODE`**（宿主环境必带，不清则 Electron 以纯 Node 模式启动即崩）。已有心跳或存活进程则提示。新进程通过 3.5 秒启动检查后才把 PID 记进 `process.json`；启动失败会在响应和模块日志中说明，后续退出会清除进程记录 |
-| POST | `/stop` | 杀 `process.json` 记录的 pid 并清记录；进程已不在（ESRCH）按已停止处理 |
+| POST | `/stop` | 停止当前或正在启动的桌宠，清理进程记录和旧心跳，记录当前会话的手动停止操作。 |
 | GET | `/ext/pet/balance` | **DeepSeek 余额**（2026-11-07，客户端右键菜单「查看余额」用）。成功 → `{ok:true, text:'余额 ¥xx.xx（已用 ¥yy）'}`（HTTP 200）；失败 → `{ok:false, reason:'no-key'\|'http-<status>'\|'http-timeout'\|…}`（HTTP 502）。key 来源按序：`petHooks.balanceKey`（测试）→ 环境变量 `DEEPSEEK_API_KEY` → `<DSH_HOME|~/.dsh>/.credentials.yaml` 的 `DEEPSEEK_API_KEY` 字段（只读解析）；**没 key 绝不发网络请求**。请求 DeepSeek 官方 `GET https://api.deepseek.com/user/balance`（Bearer，20s 超时），结果（成功失败都算）内存缓存 60s 防刷 |
 
 > 实现细节：模块 route 是全路径**精确匹配**（`mods.handle` 不做前缀匹配），所以素材路由是按文件
@@ -274,8 +281,8 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
 | `status()` | 同步返回 `{online, lastSeenAt, clients, focus, carrier, modality, bootId, seq, pack, playbackCount, packInfo, portReady, port, electronInstalled, pid, scale, releaseLand}`（面板状态卡）。`packInfo = {url, downloading, hasDefault, defaultAnims, packs}`：面板「素材包」卡用它显示就位状态与下载地址（内建模块的 `settings` 不渲染表单，故走这里 + `/panel/pet/*` 通道） |
 | `download()` | 异步：生成客户端到数据目录，返回 `{ok, dir, files, message}`（面板「下载/重装客户端」按钮） |
 | `setFocus(enabled)` | 写 focus.json + 广播事件（面板专注开关） |
-| `setWebPort(port)` | 宿主启动时注入真实 Web 端口（host.js 读 `ctx.webServer.port`，取不到退 `DSH_WEB_URL` env；注入时机 = pet 每次 module/start + boot 完成兜底）。非法端口拒绝返回 false；写 host.json 幂等 |
-| `portReady()` | 端口是否已注入 |
+| `setWebPort(port)` | 接收 Aurabot 注入的 Web 端口。桌面同机模式不会让这个值覆盖桌宠专用的回环端口。 |
+| `portReady()` | 客户端端口是否就绪。桌面本机模式看独立监听端口，其他模式沿用宿主端口状态。 |
 | `electronInstall()` | 异步：装 Electron，npm 与 zip 直装双路径（见 `/electron-install`） |
 | `launch()` | 异步：分离进程启动桌宠并确认存活（见 `/launch`） |
 | `stop()` | 停止桌宠（见 `/stop`） |

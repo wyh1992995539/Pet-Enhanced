@@ -1,29 +1,22 @@
-# Aurabot 桌宠客户端（安装说明）
+# Pet Enhanced 桌宠客户端
 
-本目录里的 `main.js` / `preload.js` / `index.html` / `physics.js` 是由插件「桌宠」模块生成到数据目录的模板副本
-（源码在插件仓库 `src/modules/pet/pet-client/`，可通过面板「重新生成客户端」刷新）。
-Electron 由用户本机安装，插件本身不引入任何 npm 依赖。
+客户端随桌宠模块从 `pet-client/` 生成到 `modules-data/pet/app/`。Electron 需要单独安装。
 
-## 安装与运行（Windows 示例）
+## 使用 DSH 桌面版
 
-```powershell
-cd "$env:USERPROFILE\.dsh\plugins-data\aurabot\modules-data\pet\app"
-npm init -y
-npm i -D electron
-npx electron main.js
-```
+在 **Aurabot → 表达 → 桌宠** 生成客户端、安装 Electron 后，点击「启动桌宠」。如果已安装，可以直接使用。右键桌宠或托盘图标，可以切换「随 DSH 自动启动」，默认开启。开关仅影响下一次启动。关闭自启后仍能从面板手动启动。
 
-也可以全局装：`npm i -g electron`，然后 `electron <app 目录>\main.js`。
+点 × 将 DSH 收到托盘时，桌宠继续运行。彻底退出 DSH 时，同一会话内由面板或自启打开的桌宠都会退出。主动选择「退出桌宠」后，本次 DSH 会话将保持停止。
+
+## 独立运行
+
+调试或远端部署时可以在已安装 Electron 的客户端目录执行 `npx electron main.js`。这种启动方式不跟随 DSH，菜单也不会显示自启开关。
 
 ## 它怎么连上插件
 
-- 启动时读上一级目录的 `host.json`（由 pet 模块自动写入/每 120 秒刷新）：
-  `{ version, baseUrl, token, api, pluginVersion, updatedAt }`
-- `baseUrl` 只认 `http://127.0.0.1:<端口>` 字面量；DSH 面板端口漂移时，插件会从
-  请求 Host 头学习端口并重写 host.json，客户端轮询失败也会自动重读 host.json 再试。
-- 鉴权：非音频请求带 `x-pet-token` 请求头；素材/音频 URL 用 `?token=`（`<video>`/`<audio>` 标签带不了自定义头）。
-- 通信只有 HTTP 长轮询（`GET {baseUrl}{api}/events?since=&wait=25&client=pet-xxxx`），
-  客户端不监听任何端口。
+- 客户端读取上一级目录的 `host.json`，连接失败会重读。Windows 桌面同机模式使用桌宠自己的 `127.0.0.1` 端口，远端模式使用配置的服务地址。
+- 请求使用 `x-pet-token` 验证身份。媒体 URL 也可能含令牌，请勿分享 `host.json`、含令牌的 URL 或远端客户端包。
+- 客户端通过 HTTP 长轮询获取事件，不监听任何端口。
 
 ## 窗口行为
 

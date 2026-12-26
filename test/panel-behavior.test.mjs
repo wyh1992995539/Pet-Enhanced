@@ -2,18 +2,12 @@
 // 覆盖：状态行数据（开关/额度/下次/回执/禁用表）、「试一下」下发、/playback 回执回读、
 // 每动作 AI 开关（ext.pet.behaviorDisabledActions）、图标隔离区清单与「放回去」。
 // fake-dsh 模式；AURABOT_DATA_DIR 隔离；不引入新依赖。
-import { test, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { cpSync } from 'node:fs'
-import { pathToFileURL, fileURLToPath } from 'node:url'
-const PLUGIN = process.env.AURABOT_PLUGIN_DIR
-const fromPlugin = (p) => import(pathToFileURL(join(PLUGIN, p)).href)
-const installPet = (dataDir) => cpSync(fileURLToPath(new URL('../', import.meta.url)), join(dataDir, 'modules', 'pet'), { recursive: true, filter: (f) => !/[\\/]test([\\/]|$)/.test(f.slice(fileURLToPath(new URL('../', import.meta.url)).length - 1)) })
-const { startMockOneBot } = await fromPlugin('test/helpers/mock-onebot.js')
-const { createFakeDsh } = await fromPlugin('test/helpers/fake-dsh.js')
+import { PLUGIN, fromPlugin, installPet, panelTest as test } from '../support/panel-fixture.mjs'
 
 const OWNER = '10000001'
 const BOT = '20000002'
@@ -31,12 +25,13 @@ let dataDir
 let petHeaders
 
 before(async () => {
+  if (!PLUGIN) return
   dataDir = mkdtempSync(join(tmpdir(), 'aurabot-panel-behavior-'))
   process.env.AURABOT_DATA_DIR = dataDir
   process.env.AURABOT_WORKSPACE = join(dataDir, 'ws')
   mkdirSync(join(dataDir, 'ws'), { recursive: true })
-  installPet(dataDir)
-  mock = await startMockOneBot({ selfId: BOT })
+  const { oneBot, createFakeDsh } = await installPet(dataDir, BOT)
+  mock = oneBot
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
     enabled: true,
     dryRun: false,
@@ -65,7 +60,6 @@ before(async () => {
 after(async () => {
   fake?.dispose()
   await mock?.close()
-  setTimeout(() => process.exit(0), 200).unref()
 })
 
 const behaviorFile = () => join(dataDir, 'modules-data', 'pet', 'behavior.json')

@@ -144,7 +144,9 @@ test('语音对讲 settings：call* 键保留、voiceHotkey 新增、callPttKey/
   assert.equal(d.callAsrUrl, 'http://127.0.0.1:8000')
   assert.equal(d.callMicDeviceId, '')
   assert.equal(d.callSpeakerDeviceId, '')
-  assert.equal(mod.version, '1.1.0')
+  const manifest = JSON.parse(readFileSync(join(MODULE_DIR, 'module.json'), 'utf8'))
+  assert.equal(mod.version, manifest.version, '模块代码与清单版本应一致')
+  assert.match(mod.version, /^1\.1\.0(?:-enhanced\.\d+)?$/)
 })
 
 // ---------- 2. 一轮闭环：POST /voice/talk ----------

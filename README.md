@@ -1,12 +1,48 @@
-# 桌宠
+# 桌宠增强版 · Pet Enhanced
 
-桌宠：桌面上的「大肥鱼」，有气泡、动作、工作状态和碎碎念。
+基于 [Aurabot 社区桌宠 1.1.0](https://github.com/aureth-labs/dsh-aurabot-qq-mods/tree/pet-v1.1.0/modules/pet) 的独立维护版，沿用模块 ID `pet`、原有客户端和数据目录。由 RookieApe-tao 和 Aurabot 贡献者开发的原版提供了动画、互动、聊天、语音和工作状态联动。
 
-装好后在面板「桌宠」页下载客户端。素材包从本仓库 `pet-pack/` 下载，许可是 CC BY-NC-SA 4.0。接口说明见 [PET_MODULE_API.md](PET_MODULE_API.md)。
+**当前为开发版，面向 Windows 版 DeepSeek Harness 和 Aurabot 1.3.4。** 尚未在实际桌面环境完成替换验收，未验证 Aurabot V2。
 
-设计、客户端形态和物理逻辑来自 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，署名见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+## 随 DSH 启动
 
-原是 Aurabot 内置模块，1.2.0 起搬到社区模块库。老用户升级时，在用的会自动装回来，配置和登录状态不变。
+右键点击桌宠或它的托盘图标，勾选或取消**随 DSH 自动启动**。首次使用默认勾选。更改立即保存，不会开关当前窗口，也不会添加 Windows 开机启动项。
+
+| 操作 | 预期效果 |
+| --- | --- |
+| 启动 DSH，Aurabot 和桌宠模块已启用 | 开关开启且客户端及 Electron 已就绪时启动一次 |
+| 点 × 收到托盘，或最小化 DSH | 保持桌宠现状 |
+| 在面板点「停止桌宠」或在桌宠菜单点「退出桌宠」 | 本次 DSH 运行期间保持停止，插件重载后仍有效 |
+| 在「Aurabot → 表达 → 桌宠」手动启动 | 即使关闭自启也能打开，手动启动的桌宠同样跟随 DSH 退出 |
+| 从托盘彻底退出 DSH | 客户端检测到主进程结束后退出，检测间隔约一秒 |
+
+若自启已关闭且桌宠没显示，先用面板手动启动，再从右键菜单打开开关。手动执行 `electron main.js` 属于独立运行，没有 DSH 主进程信息。远端直连沿用原版流程。
+
+本机客户端通过独立的 IPv4 回环端口连接，继续校验桌宠令牌。面板保留 DSH 原有认证，具体见 [接口说明](PET_MODULE_API.md)。如果提示客户端缺失或被修改，先备份改动，再按需生成客户端。自启不会自动安装 Electron 或覆盖手改的客户端。
+
+## 开发、验证和更新
+
+`dev` 用于开发。使用 Node.js 24 和 Git，无需先安装 Electron 即可运行自动化测试。
+
+```powershell
+node --test
+```
+
+面板集成测试需要带测试工具的 [Aurabot 1.3.4 源码](https://github.com/aureth-labs/dsh-aurabot/tree/v1.3.4)。未设置源码目录时，这部分测试会标记为跳过。要跑完整套件，可以在本仓库中执行以下命令。
+
+```powershell
+git clone --depth 1 --branch v1.3.4 https://github.com/aureth-labs/dsh-aurabot.git ../aurabot-v1.3.4-test
+$env:AURABOT_ROOT = (Resolve-Path '../aurabot-v1.3.4-test').Path
+node --test --test-timeout=30000
+```
+
+- **独立打包**。提交源码后运行 `node scripts/package.mjs`。脚本从当前提交中选取模块、客户端和许可文档，生成 `dist/Pet-Enhanced-v<版本>.zip` 与 SHA-256 校验文件，不安装、不上传。版本号以 `module.json` 和 `index.mjs` 为准，两个文件需同步。
+- **版本管理**。增强版使用 Aurabot 自定义模块机制，独立分发，后续按需合并社区版更新。模块包内只有 `pet/`，不包含市场安装标记 `.aurabot-source.json`。不要把它直接覆盖到保留了该标记的市场模块文件夹中，也不要同时启用旧版 `dsh-pet-link`。
+- **数据隔离**。将来切换版本前应先关闭桌宠及 DSH，单独备份原模块及数据。只替换 `modules/pet/` 代码目录，保留 `modules-data/pet/` 和原配置。回退时恢复之前的模块和对应的客户端版本。不要提交运行目录、令牌或面板生成的远端客户端包。
+
+## 上游与许可
+
+代码采用 [MIT 许可](LICENSE)。客户端设计和物理逻辑源于 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，完整署名见 [第三方声明](THIRD-PARTY-NOTICES.md)。动画与小屋素材从[上游模块库](https://github.com/aureth-labs/dsh-aurabot-qq-mods)单独取得，适用 CC BY-NC-SA 4.0，未随本仓库分发。
 
 ## 语音对讲（1.1.0）
 

@@ -1,0 +1,21 @@
+# Local builds, module loader and client runtime
+/dist/
+/.aurabot-cache/
+/.aurabot-source.json
+node_modules/
+*.log
+*.tmp
+.env
+.env.*
+/app/
+/modules-data/
+/packs/
+/house/
+/voice/
+/host.json
+/host-token*
+/config.json
+/process.json
+/pet-stopped.json
+/pet-enhanced.json
+/**/client-stamp.json

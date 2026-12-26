@@ -1,4 +1,4 @@
-// 桌宠模块（内置模块，id='pet'；注册在 src/modules/index.js 的 BUILTINS，全新安装即有）
+// Pet Enhanced（Aurabot V1 用户模块，保留上游 pet ID 和数据目录）
 //
 // ⚠ 来源与许可（别误当成自研）：桌宠的客户端形态（Electron 透明置顶窗 + 长轮询 + 气泡）、拖拽物理、
 // pet pack 目录约定、以及工作状态六档 / 碎碎念动画的命名约定，都移植自 dsh-pet
@@ -27,6 +27,9 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { createLocalTransport } from './local-transport.mjs'
+import { desktopPid, desktopSession } from './desktop-session.mjs'
+import desktopLink from './pet-client/desktop-link.cjs'
 
 const ONLINE_TTL = 60_000        // 心跳超时：60 秒内没轮询过 /events 就算离线
 const EVENT_LIMIT = 200          // 事件内存队列上限
@@ -35,10 +38,10 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 
 export default {
   id: 'pet',
-  name: '桌宠',
-  version: '1.1.0',
+  name: '桌宠增强版',
+  version: '1.1.0-enhanced.1',
   api: 1,
-  description: '把大肥鱼请到桌面上：会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
+  description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
   defaults: {
     carrier: 'qq', modality: 'text', petFallbackToQQ: true, pack: 'default',
@@ -366,7 +369,7 @@ export default {
     // ---------- 远端直连（publicBaseUrl，2026-11-02）----------
     // 单一真相：ext.pet.publicBaseUrl（api.settings() = defaults ∪ ext.pet，host.js 面板写入通道同键）。
     // 合法 http(s) URL 才生效；显式配置优先于 X-Forwarded 兜底学习。未配置（空串/坏值）时
-    // writeHostFile / learnHost / guard 的行为与旧版逐字节一致——这是「同机零退化」的实现点。
+    // 同机 Windows 桌面版优先使用独立回环端口，其他宿主继续读取注入的 Web 端口。
     const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1']
     let learnedPublic = '' // 反代 X-Forwarded-Proto/Host 兜底学习的对外地址（只在没显式配置时用）
     /** 明文 http 是否被允许用于跨机直连。默认**不允许**：令牌与气泡内容在公网明文传输等于送人。
@@ -401,17 +404,37 @@ export default {
 
     // ---------- host.json（baseUrl 端口会漂移：从请求 Host 头学习） ----------
     let knownPort = ''
+    const petHooks = api.__petTestHooks || {}
+    const owner = api.__petTestHooks ? petHooks.desktop?.pid : desktopPid()
+    const dataDir = api.dataDir()
+    let sessionPromise
+    function identity() {
+      sessionPromise ??= petHooks.desktop ? Promise.resolve(petHooks.desktop) : desktopSession(owner)
+      return sessionPromise
+    }
+    const local = createLocalTransport({
+      api, enabled: Boolean(owner || petHooks.localTransport), publicBase,
+      authorize: (value) => safeEqual(value, token()) && !tokenExpired(),
+      onReady() {
+        writeHostFile(true)
+        if (owner) autoStart().catch(e => api.log.warn('桌宠自启失败', e.message))
+      },
+    })
+    const clientPort = () => local.active
+      ? (local.baseUrl ? Number(new URL(local.baseUrl).port) : null)
+      : (Number(knownPort) || null)
     let lastHostWriteAt = 0
     function writeHostFile(force = false) {
       const now = Date.now()
       if (!force && now - lastHostWriteAt < 5000) return
       lastHostWriteAt = now
+      local.start() // 幂等，也覆盖用户从远端模式切回本机的情况
       const data = {
         version: 1,
         // 端口未就绪写 null（客户端 readHost 的正则不匹配就一直等，不再写假的 :0 造成自举死锁）；
         // 真实端口由宿主启动时经 setWebPort() 注入，Host 头学习保留作漂移纠正。
-        // 远端直连：配置了 publicBaseUrl 时 baseUrl 一律写它（api 字段照旧）；未配置时与旧版逐字节一致。
-        baseUrl: publicBase() ? publicBase().url : (knownPort ? `http://127.0.0.1:${knownPort}` : null),
+        // 本机端口就绪前写 null，避免 Electron 把桌宠令牌发往 DSH 面板端口。
+        baseUrl: publicBase()?.url || (local.active ? local.baseUrl : knownPort ? `http://127.0.0.1:${knownPort}` : null),
         token: token(),
         api: `/aurabot/api`,
         pluginVersion: api.version,
@@ -457,7 +480,7 @@ export default {
       const port = m[2] || ''
       if (!isLoopbackHost(host)) return { host, port, loopback: false }
       // 远端模式：Host 头端口学习停用（写远端地址时不看本机端口）；同机模式照旧学习漂移
-      if (publicBase()) return { host, port, loopback: true }
+      if (local.active || publicBase()) return { host, port, loopback: true }
       if (port && port !== knownPort) { knownPort = port; writeHostFile(true) }
       return { host, port, loopback: true }
     }
@@ -469,10 +492,10 @@ export default {
       if (String(n) === knownPort) return true
       knownPort = String(n)
       writeHostFile(true)
-      api.log.info(`桌宠：宿主注入 Web 端口 ${knownPort}，host.json 已就绪`)
+      if (!local.active) api.log.info(`桌宠：宿主注入 Web 端口 ${knownPort}，host.json 已就绪`)
       return true
     }
-    const portReady = () => Boolean(knownPort)
+    const portReady = () => Boolean(clientPort())
 
     // ---------- 准入：回环/对外地址 Host → 非 GET 同源 + JSON → 定长令牌比对 ----------
     // 远端直连（2026-11-02）：Host/Origin 的主机名 ∈ {回环, publicBaseUrl 主机名} 即放行（端口段忽略）；
@@ -537,6 +560,7 @@ export default {
     let seq = 0
     const queue = []
     const bootId = randomBytes(6).toString('hex')
+    let pollGeneration = 0
     const presence = new Map() // clientId → lastSeenAt
     const waiters = new Set()  // 长轮询的唤醒函数
     const wakeAll = () => { for (const w of [...waiters]) { waiters.delete(w); try { w() } catch {} } }
@@ -547,6 +571,11 @@ export default {
       wakeAll()
     }
 
+    function clearPresence() {
+      pollGeneration++
+      presence.clear()
+      wakeAll()
+    }
     const prunePresence = (now = Date.now()) => { for (const [k, t] of presence) if (now - t > ONLINE_TTL) presence.delete(k) }
     function online() {
       prunePresence()
@@ -769,7 +798,7 @@ export default {
       const path = `/audio/${key}`
       if (audioRoutes.has(path)) return
       audioRoutes.add(path)
-      api.route(path, async (req, res) => {
+      local.route(path, async (req, res) => {
         if (!guard(req, res, { queryTokenOk: true }).ok) return
         let buf = null
         try { buf = readFileSync(file) } catch {}
@@ -903,7 +932,13 @@ export default {
       if (!Number.isFinite(wait) || wait < 0) wait = 0
       wait = Math.min(WAIT_CAP, wait)
       const deadline = Date.now() + wait
+      const generation = pollGeneration
       for (;;) {
+        if (res.destroyed) return
+        if (generation !== pollGeneration) {
+          api.core.http.send(res, 200, { ok: true, bootId, cursor: seq, events: [] })
+          return
+        }
         prunePresence()
         presence.set(client, Date.now()) // 等待期间也算心跳
         if (since === null || since > seq) {
@@ -930,7 +965,7 @@ export default {
     // 表现是「行为层整体不生效」而面板一切正常，极难发现。这里拿「模板签名」和「生成时记下的签名」
     // 对账：缺文件 / 内容不符 / 模板比生成物新，一律在 status 里明说，面板据此提示重新生成。
     // 只读对账，绝不自动覆盖用户手改过的 app/（生成走 installClient，由面板按钮触发）。
-    const CLIENT_FILES = ['main.js', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
+    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
     const CLIENT_OPTIONAL = ['README.md'] // 只复制不校验：文档缺失不影响运行
     const CLIENT_STAMP = 'client-stamp.json' // 生成时写进 app/ 的签名凭据
     const fileHash = (p) => {
@@ -1084,7 +1119,6 @@ export default {
       return candidates.find((c) => c && existsSync(c)) || ''
     }
     // 测试钩子：测试注入 fake spawn/kill，不打真网络、不真启动 Electron
-    const petHooks = api.__petTestHooks || {}
     const spawnFn = petHooks.spawn || nodeSpawn
     const killFn = petHooks.kill || ((pid) => process.kill(pid, 'SIGTERM'))
     const probePid = petHooks.probePid || ((pid) => process.kill(pid, 0))
@@ -1112,6 +1146,16 @@ export default {
     const procFile = () => api.dataDir('process.json')
     let electronProc = null // { pid, startedAt }
     let electronStartup = null
+    let pending = null
+    let disposed = false
+    let manualAction = false
+    let stopGeneration = 0
+    let retryTimer
+    api.onDispose(() => {
+      disposed = true
+      clearTimeout(retryTimer)
+      // 只注销本轮自启，不关闭桌宠。客户端自行跟踪 DSH 主进程。
+    })
     function forgetProcess(proc) {
       if (electronProc === proc) electronProc = null
       const saved = readJson(procFile(), null)
@@ -1643,10 +1687,44 @@ export default {
       return { ok: false, message }
     }
 
+    // 在本地接口就绪后只尝试一次。不会为了自启安装依赖或运行被改动的客户端。
+    async function autoStart(retries = 4) {
+      if (!desktopLink.readAutoStart(dataDir) || !existsSync(electronExe())) return
+      const desktop = await identity()
+      if (disposed || manualAction || !local.active || !local.baseUrl ||
+          readJson(api.dataDir('pet-stopped.json'))?.session === desktop.session) return
+      const proc = recordedPid()
+      if (proc) {
+        // DSH 快速重启时，上一只桌宠可能正在等待下一次主进程检测。
+        if (proc.session && proc.session !== desktop.session && retries > 0) {
+          retryTimer = setTimeout(() => autoStart(retries - 1).catch(e => api.log.warn('桌宠自启失败', e.message)), 1200)
+          retryTimer.unref()
+        }
+        return
+      }
+      const client = clientStatus()
+      if (!client.healthy || client.changed.length) {
+        api.log.warn('跳过桌宠自启，请检查客户端文件：' + client.message)
+        return
+      }
+      return startElectron(desktop)
+    }
+
     async function launch() {
+      manualAction = true
+      const generation = stopGeneration
+      const desktop = owner && !publicBase() ? await identity() : null
+      if (disposed) return { ok: false, message: '模块已重载，请重试' }
+      if (generation !== stopGeneration) return { ok: false, message: '桌宠启动已取消' }
+      return startElectron(desktop)
+    }
+
+    function startElectron(desktop) {
       if (electronStartup) return electronStartup
-      if (online().online) return { ok: true, alreadyRunning: true, message: '桌宠已经在跑了（心跳正常），不用重复启动' }
       const running = recordedPid()
+      // 热重载后，子进程退出回调可能还在上一份模块中。客户端的退出标记比旧心跳可靠。
+      if (desktop && !running && readJson(api.dataDir('pet-stopped.json'))?.session === desktop.session) clearPresence()
+      if (online().online) return { ok: true, alreadyRunning: true, message: '桌宠已经在跑了（心跳正常），不用重复启动' }
       if (running) return { ok: true, alreadyRunning: true, pid: running.pid, message: '桌宠进程已在运行，尚未收到心跳' }
       const exe = electronExe()
       if (!existsSync(exe)) return launchFailure('Electron 还没安装：先点「安装 Electron」')
@@ -1655,15 +1733,26 @@ export default {
       let child
       try {
         // 分离进程启动；env 必须去掉 ELECTRON_RUN_AS_NODE（见 cleanElectronEnv）
-        child = spawnFn(exe, ['main.js'], { cwd: appDir(), env: cleanElectronEnv(), detached: true, stdio: 'ignore', windowsHide: true })
+        const env = cleanElectronEnv()
+        delete env.AURABOT_PET_DESKTOP_PID
+        delete env.AURABOT_PET_SESSION
+        if (desktop) {
+          delete env.NODE_OPTIONS
+          delete env.AURABOT_PET_HOST
+          env.AURABOT_PET_DESKTOP_PID = String(desktop.pid)
+          env.AURABOT_PET_SESSION = desktop.session
+        }
+        child = spawnFn(exe, ['main.js'], { cwd: appDir(), env, detached: true, stdio: 'ignore', windowsHide: true })
       } catch (error) {
         return launchFailure(error?.message || error)
       }
       const proc = { pid: child.pid, startedAt: Date.now() }
+      if (desktop) Object.assign(proc, { desktopPid: desktop.pid, session: desktop.session })
       electronStartup = new Promise((resolve) => {
         let starting = true
         const finish = (result) => {
           starting = false
+          pending = null
           clearTimeout(timer)
           resolve(result)
         }
@@ -1677,6 +1766,7 @@ export default {
           api.log.info(`桌宠进程已启动（pid ${proc.pid}）`)
           finish({ ok: true, pid: proc.pid, message: `桌宠进程已启动（pid ${proc.pid}），等它连上就有心跳了` })
         }, petHooks.startupGraceMs ?? 3500)
+        pending = { proc, cancel: () => finish({ ok: false, message: '桌宠启动已取消' }) }
         child.once('error', (error) => {
           if (starting) finish(launchFailure(error.message))
           else api.log.warn(`桌宠进程错误：${error.message}`)
@@ -1685,6 +1775,7 @@ export default {
           const reason = signal ? `信号 ${signal}` : `退出码 ${code}`
           if (starting) finish(launchFailure(`Electron 在启动检查期间退出（${reason}）`))
           else if (electronProc === proc) {
+            clearPresence()
             forgetProcess(proc)
             const message = `桌宠进程已退出（${reason}）`
             if (code === 0) api.log.info(message)
@@ -1697,17 +1788,34 @@ export default {
     }
 
     function stop() {
-      const p = recordedPid()
-      if (!p) return { ok: false, message: '没有正在运行的桌宠进程记录' }
+      manualAction = true
+      stopGeneration++
+      const p = pending?.proc || recordedPid()
+      if (!p && owner && !publicBase() && sessionPromise) {
+        // 可能在等待 Windows 返回 DSH 启动时间。这时还没有可终止的子进程。
+        identity().then(({ session }) => desktopLink.markStopped(dataDir, session))
+          .catch(err => api.log.warn('未能保存本次桌宠停止状态', err.code))
+        return { ok: true, message: '当前没有记录的桌宠进程，已取消本次自启' }
+      }
+      if (!Number.isSafeInteger(p?.pid) || p.pid < 1) return { ok: false, message: '没有正在运行的桌宠进程记录' }
+      const stopped = () => {
+        if (pending?.proc === p) pending.cancel()
+        if (owner && p.session) {
+          try { desktopLink.markStopped(dataDir, p.session) }
+          catch (err) { api.log.warn('未能保存本次桌宠停止状态', err.code) }
+        }
+        clearPresence()
+        forgetProcess(p)
+      }
       try { killFn(p.pid) } catch (error) {
         // ESRCH = 进程在检查后退出：清理记录、按已停止处理。
         if (error?.code === 'ESRCH') {
-          forgetProcess(p)
+          stopped()
           return { ok: true, pid: p.pid, message: `桌宠进程（pid ${p.pid}）已经不在了，清掉了记录` }
         }
         return { ok: false, pid: p.pid, message: '停止失败：' + String(error?.message || error).slice(0, 120) }
       }
-      forgetProcess(p)
+      stopped()
       api.log.info(`桌宠已停止（pid ${p.pid}）`)
       return { ok: true, pid: p.pid, message: `已停止桌宠（pid ${p.pid}）` }
     }
@@ -1747,7 +1855,7 @@ export default {
             for (const key of keys) {
               if (registeredAssets.has(key)) continue
               registeredAssets.add(key)
-              api.route(key, (req, res) => {
+              local.route(key, (req, res) => {
                 if (!guard(req, res, { queryTokenOk: true }).ok) return
                 learnHost(req)
                 serveAsset(res, pack.name, f) // 严格隔离：只服务自己包里的这个文件，404 不回落 default
@@ -1792,7 +1900,7 @@ export default {
           for (const key of keys) {
             if (registeredHouseAssets.has(key)) continue
             registeredHouseAssets.add(key)
-            api.route(key, (req, res) => {
+            local.route(key, (req, res) => {
               if (!guard(req, res, { queryTokenOk: true }).ok) return
               learnHost(req)
               serveHouseAsset(res, f) // 严格隔离：只服务 house 目录里这个文件
@@ -1811,18 +1919,18 @@ export default {
         state: readJson(houseStateFile(), {}),
       }
     }
-    api.route('/house/manifest', (req, res) => {
+    local.route('/house/manifest', (req, res) => {
       if (!houseEnabled()) return api.core.http.send(res, 404, { ok: false, message: '小屋功能未开启' })
       if (!guard(req, res, { queryTokenOk: true }).ok) return
       learnHost(req)
       serveHouseAsset(res, 'manifest.json')
     })
     // 小屋状态：客户端上报（夜里/白天、当前状态、所在楼层、互动台词）；行为大脑三期会读它
-    api.route('/house/state', async (req, res) => {
+    local.route('/house/state', async (req, res) => {
       if (!guard(req, res, {}).ok) return
       learnHost(req)
       if (req.method === 'POST') {
-        const body = req.__json || {}
+        const body = req.__json ?? await api.core.http.body(req)
         const cur = readJson(houseStateFile(), {})
         const next = {
           ...cur,
@@ -2991,13 +3099,13 @@ export default {
       }
     }
     // ---------- 对话框路由（模块 route 全路径精确匹配，仓库铁律；逐条注册） ----------
-    api.route('/chat', async (req, res) => {
+    local.route('/chat', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       const r = await petChatOnce(body.text)
       api.core.http.send(res, r.ok ? 200 : 400, r)
     })
-    api.route('/chat/history', (req, res) => {
+    local.route('/chat/history', (req, res) => {
       if (!guard(req, res).ok) return
       learnHost(req)
       const q = api.core.http.query(req)
@@ -3005,7 +3113,7 @@ export default {
       api.core.http.send(res, 200, { ok: true, items: chatHistory(limit) }) // 服务端截断后下发
     })
     // 客户端上报：对话框开合 + 快捷键注册状态（面板「状态」卡回显「已注册 / 失败 / 未配置」）
-    api.route('/chat/state', async (req, res) => {
+    local.route('/chat/state', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       if (body.open === true) chatWin = { open: true, at: Date.now() }
@@ -3241,7 +3349,7 @@ export default {
     }
 
     // 配置快照（客户端首屏拉一次）：talkMode 固定 toggle；asrReady 每次实时探活
-    api.route('/voice/talk/config', async (req, res) => {
+    local.route('/voice/talk/config', async (req, res) => {
       if (!guard(req, res).ok) return
       const s = callSettings()
       const probe = await asrProbe()
@@ -3262,7 +3370,7 @@ export default {
 
     // 单轮对讲：{ audio:<base64 wav> }（audioB64 仅兜底读一次）→ ASR → think → TTS(+RVC) → 音频。
     // 无状态机、无会话，一轮走完；状态经 emit('voiceTalk',{state}) 下发客户端。
-    api.route('/voice/talk', async (req, res) => {
+    local.route('/voice/talk', async (req, res) => {
       if (!guard(req, res).ok) return
       if (req.method !== 'POST') return api.core.http.send(res, 405, talkFail('no-audio', '请用 POST 发送录音'))
       const t0 = Date.now()
@@ -3603,12 +3711,12 @@ export default {
         return { ok: false, message: '余额查询失败了，过会儿再试试吧' }
       }
     }
-    api.route('/balance', async (req, res) => {
+    local.route('/balance', async (req, res) => {
       if (!guard(req, res).ok) return
       const r = await fetchBalance()
       api.core.http.send(res, r.ok ? 200 : 502, r)
     })
-    api.route('/events', (req, res) => pollEvents(req, res))
+    local.route('/events', (req, res) => pollEvents(req, res))
     const petStatusRoute = (req, res) => {
       if (!guard(req, res).ok) return
       learnHost(req)
@@ -3638,7 +3746,7 @@ export default {
           maxChars: s.callMaxChars, asrUrl: s.callAsrUrl, sovitsUrl: s.sovitsUrl,
           micDeviceId: s.callMicDeviceId, speakerDeviceId: s.callSpeakerDeviceId,
         },
-        portReady: portReady(), port: knownPort ? Number(knownPort) : null,
+        portReady: portReady(), port: clientPort(),
         electronInstalled: existsSync(electronExe()), pid: recordedPid()?.pid || null,
         client: clientStatus(), // 生成物对账：缺 behavior.js 这类「旧壳」在这里现形
         remoteClient: Boolean(publicBase()), publicBaseUrl: publicBase() ? publicBase().url : '', // 面板据此切「下载客户端包」分支
@@ -3650,14 +3758,14 @@ export default {
       })
     }
     try {
-      api.route('/status', petStatusRoute)
+      local.route('/status', petStatusRoute)
     } catch (error) {
       // 本机若别的模块（如改名接管语音的 aura-mimo）已占根 /status，降级到独立路径，
       // 保证桌宠模块本身能启动；面板/客户端走 status() 导出函数，不依赖这条路由。
       api.log?.warn?.('桌宠 /status 路由被占用，降级到 /pet/status：' + (error.message || error))
-      api.route('/pet/status', petStatusRoute)
+      local.route('/pet/status', petStatusRoute)
     }
-    api.route('/config', (req, res) => {
+    local.route('/config', (req, res) => {
       if (!guard(req, res).ok) return
       learnHost(req)
       ensureAssetRoutes()
@@ -3731,7 +3839,7 @@ export default {
     })
     // ---------- 动画播放回执（P2）：客户端播完点播动画后 POST {playbackId,status} ----------
     // 行为动作扩展：status 允许 played / failed / refused（被安全闸拦），可带 reason/action 字段。
-    api.route('/playback', async (req, res) => {
+    local.route('/playback', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       const playbackId = String(body.playbackId || '').slice(0, 32)
@@ -3775,7 +3883,7 @@ export default {
       learnHost(req)
       api.core.http.send(res, 200, { ok: true, bootId, messages: delivered.slice(-60), playbacks: playbacks.slice(-20) })
     })
-    api.route('/focus', async (req, res) => {
+    local.route('/focus', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       const focus = setFocus(body.enabled === true, body.source || 'pet')
@@ -3789,7 +3897,7 @@ export default {
       api.core.http.send(res, 200, r)
     })
     // ---------- 碎碎念 / 干活状态 ----------
-    api.route('/whisper', async (req, res) => {
+    local.route('/whisper', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       const r = await whisperOnce({ force: true, text: body.text, reason: 'api' })
@@ -3807,7 +3915,7 @@ export default {
       if (!guard(req, res).ok) return
       api.core.http.send(res, 200, { ok: true, behavior: behaviorStatus() })
     })
-    api.route('/behavior/reaction', async (req, res) => {
+    local.route('/behavior/reaction', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       const kind = String(body.kind || '').trim().slice(0, 32)
@@ -3821,7 +3929,7 @@ export default {
     })
     // ---------- 桌面环境上报（2026-10-30）：窗口清单只有客户端能枚举（它已有 PowerShell 桥），
     // 定时 POST 上来缓存；下一轮简报里 AI 就能「看见主人开着什么窗口」，窗口动作也能指名。
-    api.route('/behavior/env', async (req, res) => {
+    local.route('/behavior/env', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
       envWin = { at: Date.now(), list: cleanWindowReport(body && body.windows) }
@@ -3829,9 +3937,19 @@ export default {
     })
     // ---------- 图标隔离区（第二批）：执行 / 清单 / 归还 ----------
     // 契约见返回值注释：面板「被收走的图标」卡片 = GET quarantine 渲染 + 每行 POST restore。
-    api.route('/behavior/icon/act', async (req, res) => {
+    const claimedIcons = new WeakSet()
+    local.route('/behavior/icon/act', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
+      if (local.isLocal(req)) {
+        // 本机客户端只可完成刚下发的一次 hide_icon 动作，不能自行要求强制操作。
+        const event = queue.find(e => e.type === 'behavior' && e.action === 'hide_icon' && e.playbackId === body.playbackId)
+        const target = String(event?.params?.icon || '').trim()
+        if (!event || claimedIcons.has(event) || Date.now() - event.at > 60_000 ||
+            body.mode !== 'hide' || (target && target !== body.icon)) return deny(res, 403, '图标动作未获授权或已过期')
+        claimedIcons.add(event)
+        body.force = event.force
+      }
       const r = iconAct(body)
       api.core.http.send(res, r.ok ? 200 : 400, r)
     })
@@ -3898,7 +4016,7 @@ export default {
       res.end(r.buffer)
     })
     // 生成物核对：真机排查「行为层怎么没反应」的第一步（curl 这个就知道 app/ 缺没缺文件）
-    api.route('/client/status', (req, res) => {
+    local.route('/client/status', (req, res) => {
       if (!guard(req, res).ok) return
       api.core.http.send(res, 200, { ok: true, client: clientStatus() })
     })
@@ -3941,7 +4059,7 @@ export default {
     // 天气低频刷新（≥30 分钟一次；城市没配时函数内部直接跳过）。测试环境不打真网络，靠手动调 weatherFetchOnce
     const offWeather = api.every(WEATHER_TTL_MS, () => { weatherFetchOnce().catch(() => {}) }, '天气低频刷新')
     if (!api.__petTestHooks) setTimeout(() => { weatherFetchOnce().catch(() => {}) }, 3_000).unref?.()
-    api.onDispose(() => { offHostTimer(); offWhisper(); offBehavior(); offIconSweep(); offChatSweep(); offWeather(); waiters.clear(); presence.clear(); workMap.clear() })
+    api.onDispose(() => { offHostTimer(); offWhisper(); offBehavior(); offIconSweep(); offChatSweep(); offWeather(); clearPresence(); workMap.clear() })
     api.log.info(`桌宠模块就绪：host.json 在 ${hostFile()}（端口由宿主注入，Host 头学习保留作漂移纠正）`)
 
     return {
@@ -4050,7 +4168,7 @@ export default {
             maxChars: s.callMaxChars, asrUrl: s.callAsrUrl, sovitsUrl: s.sovitsUrl,
             micDeviceId: s.callMicDeviceId, speakerDeviceId: s.callSpeakerDeviceId,
           },
-          portReady: portReady(), port: knownPort ? Number(knownPort) : null,
+          portReady: portReady(), port: clientPort(),
           electronInstalled: existsSync(electronExe()), pid: recordedPid()?.pid || null,
           client: clientStatus(), // 面板「桌宠」卡据此提示重新生成（缺文件 = 行为层静默失效）
           remoteClient: Boolean(publicBase()), publicBaseUrl: publicBase() ? publicBase().url : '', // 面板据此把 Electron 三键换成「下载客户端包」

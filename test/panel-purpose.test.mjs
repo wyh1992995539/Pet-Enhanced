@@ -1,18 +1,12 @@
 // 面板集成：目的引擎 / 桌宠的 /panel/* 代理与 /state 聚合。
 // fake-dsh 模式；AURABOT_DATA_DIR 隔离；不引入新依赖。
 // purpose 是默认关的独立模块：这里验证「没开时面板不炸、打开后接口可用」的降级语义。
-import { test, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cpSync } from 'node:fs'
-import { pathToFileURL, fileURLToPath } from 'node:url'
-const PLUGIN = process.env.AURABOT_PLUGIN_DIR
-const fromPlugin = (p) => import(pathToFileURL(join(PLUGIN, p)).href)
-const installPet = (dataDir) => cpSync(fileURLToPath(new URL('../', import.meta.url)), join(dataDir, 'modules', 'pet'), { recursive: true, filter: (f) => !/[\\/]test([\\/]|$)/.test(f.slice(fileURLToPath(new URL('../', import.meta.url)).length - 1)) })
-const { startMockOneBot } = await fromPlugin('test/helpers/mock-onebot.js')
-const { createFakeDsh } = await fromPlugin('test/helpers/fake-dsh.js')
+import { PLUGIN, fromPlugin, installPet, panelTest as test } from '../support/panel-fixture.mjs'
 
 const OWNER = '10000001'
 const BOT = '20000002'
@@ -28,12 +22,13 @@ let api
 let dataDir
 
 before(async () => {
+  if (!PLUGIN) return
   dataDir = mkdtempSync(join(tmpdir(), 'aurabot-panel-'))
   process.env.AURABOT_DATA_DIR = dataDir
   process.env.AURABOT_WORKSPACE = join(dataDir, 'ws')
   mkdirSync(join(dataDir, 'ws'), { recursive: true })
-  installPet(dataDir)
-  mock = await startMockOneBot({ selfId: BOT })
+  const { oneBot, createFakeDsh } = await installPet(dataDir, BOT)
+  mock = oneBot
   writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
     enabled: true,
     dryRun: false,
@@ -61,7 +56,6 @@ before(async () => {
 after(async () => {
   fake?.dispose()
   await mock?.close()
-  setTimeout(() => process.exit(0), 200).unref()
 })
 
 const sentToOwner = () => mock.calls.filter((c) => c.action === 'send_private_msg' && String(c.params.user_id) === OWNER)
