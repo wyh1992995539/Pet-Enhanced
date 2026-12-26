@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true })
 const files = [
-  'index.mjs', 'local-transport.mjs', 'desktop-session.mjs', 'memory-sync.mjs', 'memory-facts.mjs', 'module.json',
+  'index.mjs', 'local-transport.mjs', 'desktop-session.mjs', 'balance.mjs', 'memory-sync.mjs', 'memory-facts.mjs', 'module.json',
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'PET_MODULE_API.md',
   ...['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js',
     'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js',

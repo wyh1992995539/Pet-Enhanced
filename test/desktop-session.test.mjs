@@ -7,7 +7,13 @@ import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import pet from '../index.mjs'
-import { desktopPid, desktopSession } from '../desktop-session.mjs'
+import { desktopPid, desktopSession, petChildEnv } from '../desktop-session.mjs'
+
+test('桌宠子进程环境不继承余额密钥，Windows 变量名忽略大小写', () => {
+  const source = { PATH: 'fixture', DeepSeek_Api_Key: 'fake', DEEPSEEK_API_KEY: 'fake' }
+  assert.deepEqual(petChildEnv(source), { PATH: 'fixture' })
+  assert.equal(source.DEEPSEEK_API_KEY, 'fake')
+})
 
 const desktop = { pid: 42, session: '42-123' }
 const dir = fileURLToPath(new URL('../', import.meta.url))
@@ -37,10 +43,10 @@ function fixture(t) {
     dispose()
     rmSync(data, { recursive: true, force: true })
   })
-  function load({ owner = desktop, remote = '', grace = 0 } = {}) {
+  function load({ owner = desktop, remote = '', grace = 0, balanceKey, balanceRequest } = {}) {
     dispose()
     const hooks = {
-      desktop: owner, startupGraceMs: grace,
+      desktop: owner, startupGraceMs: grace, balanceKey, balanceRequest,
       probePid: pid => live.has(pid),
       kill(pid) {
         const child = live.get(pid)
@@ -91,6 +97,7 @@ test('只识别 Windows DSH 宿主，插件子进程使用桌面主进程 PID', 
     assert.equal(desktopPid({ ...runtime, ...override }), null)
   }
   const id = await desktopSession(42, (cmd, args, opts, done) => {
+    assert.ok(!Object.keys(opts.env).some(k => /^deepseek_api_key$/i.test(k)))
     assert.ok(opts.windowsHide)
     assert.match(args.at(-1), /Get-Process -Id 42 /)
     done(null, '123\r\n')
@@ -98,6 +105,41 @@ test('只识别 Windows DSH 宿主，插件子进程使用桌面主进程 PID', 
   assert.deepEqual(id, desktop)
   assert.equal((await desktopSession(42, (c, a, o, done) => done(new Error()))).session, '42-0')
   assert.throws(() => desktopSession('42'), TypeError)
+})
+
+test('独立端口只允许带桌宠令牌的本地余额查询，轮询状态不触发查询', async t => {
+  const f = fixture(t)
+  const balanceKey = 'sk-balance-local-fixture'
+  let calls = 0
+  const mod = f.load({ balanceKey, balanceRequest: async (url, options) => {
+    calls++
+    assert.equal(url, 'https://api.deepseek.com/user/balance')
+    assert.equal(options.headers.Authorization, 'Bearer ' + balanceKey)
+    return Response.json({ is_available: true, balance_infos: [
+      { currency: 'CNY', total_balance: '6.00', topped_up_balance: '4.00', granted_balance: '2.00' },
+    ] })
+  } })
+  await until(() => mod.portReady())
+  const host = f.read('host.json')
+  assert.ok(!JSON.stringify(host).includes(balanceKey))
+  const url = host.baseUrl + host.api
+  const headers = { 'x-pet-token': host.token }
+  const status = await (await fetch(url + '/status', { headers })).json()
+  assert.equal(status.balanceConfigured, true)
+  assert.ok(!JSON.stringify(status).includes(balanceKey))
+  assert.equal((await fetch(url + '/balance')).status, 401)
+  assert.equal((await fetch(url + '/balance', { headers: { ...headers, origin: 'https://example.invalid' } })).status, 403)
+  assert.equal((await fetch(url + '/balance', { method: 'POST', headers })).status, 405)
+  assert.equal(calls, 0)
+  for (const path of ['/balance', '/ext/pet/balance']) {
+    const result = await fetch(url + path, { headers })
+    assert.equal(result.status, 200)
+    assert.equal(result.headers.get('cache-control'), 'no-store')
+    const data = await result.json()
+    assert.equal(data.balance, '6.00')
+    assert.ok(!JSON.stringify(data).includes(balanceKey))
+  }
+  assert.equal(calls, 1)
 })
 
 test('自动和手动启动共用一个入口，停止会清掉旧心跳，热重载保留本次停止', async t => {
@@ -133,6 +175,7 @@ test('自动和手动启动共用一个入口，停止会清掉旧心跳，热�
     assert.equal(call.opts.env.AURABOT_PET_SESSION, desktop.session)
     assert.equal(call.opts.env.AURABOT_PET_HOST, undefined)
     assert.equal(call.opts.env.ELECTRON_RUN_AS_NODE, undefined)
+    assert.ok(!Object.keys(call.opts.env).some(k => /^deepseek_api_key$/i.test(k)))
   }
   assert.ok(fresh.stop().ok)
   const next = f.load({ owner: { ...desktop, session: '42-456' } })

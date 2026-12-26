@@ -101,7 +101,7 @@ async function apiGetAny(pathname) {
   if (!host) return null
   const url = `${host.baseUrl}${host.api}${pathname}`
   try {
-    const res = await fetch(url, { headers: { 'x-pet-token': host.token }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    const res = await fetch(url, { headers: { 'x-pet-token': host.token }, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
     let data = null
     try { data = await res.json() } catch { data = null }
     if (data && typeof data === 'object') return data
@@ -273,7 +273,7 @@ async function showBubble(text, mood, modality, anim, playbackId, purpose, tagOv
   const tag = tagOverride || BUBBLE_TAG[purpose] || ''
   const emo = emotionProfile && typeof emotionProfile === 'object' ? { valence: emotionProfile.valence ?? 0, arousal: emotionProfile.arousal ?? 0.4 } : null
   // 文字集中在云朵窗，桌宠主窗继续播放原来的动作、向服务端返回播放回执。
-  const cloud = (purpose === 'whisper' || purpose === 'test' || chatWin || voiceTurn)
+  const cloud = (purpose === 'whisper' || purpose === 'test' || tag === '余额' || chatWin || voiceTurn)
     && showCloudNote(text, tag, secs, big)
   const js = cloud
     ? `window.__cloudAnimation && window.__cloudAnimation(${JSON.stringify([mood, anim, playbackId, purpose])})`
@@ -2080,8 +2080,15 @@ function openPanel() {
     win?.webContents.executeJavaScript(`window.__whisper && window.__whisper(${JSON.stringify('面板在浏览器标签 ' + (h ? h.baseUrl : '127.0.0.1') + ' 里～')})`).catch(() => {})
   })
 }
-/** 查看余额。兼容数值和预排版文案，失败时优先显示服务端的提示。 */
+// 点击才查询。慢请求先显示进度，用户已经收起时不再弹出账户信息。
+let balanceBusy = false
 async function showBalance() {
+  if (balanceBusy || !balanceEnabled) return
+  balanceBusy = true
+  let pending
+  const timer = setTimeout(() => {
+    if (!cloudMode() && showCloudNote('正在查询…', '余额', 16, false)) pending = cloudNote
+  }, 450)
   let text = '余额暂时查不到'
   let big = false
   try {
@@ -2093,8 +2100,12 @@ async function showBalance() {
       text = `钱包余额：${d.balance} ${d.currency || 'CNY'}`
       big = true
     } else if (d?.message) text = String(d.message)
-  } catch {}
-  showBubble(text, '', 'text', '', '', 'behavior', '余额', null, big)
+  } catch {} finally {
+    clearTimeout(timer)
+    balanceBusy = false
+  }
+  if (!balanceEnabled || (pending && pending !== cloudNote)) return
+  await showBubble(text, '', 'text', '', '', 'behavior', '余额', null, big)
 }
 // 只控制下次 DSH 启动。关闭自启后仍可从面板启动，手动启动也跟随 DSH 退出。
 function desktopMenuItems() {
@@ -2340,6 +2351,8 @@ ipcMain.on('pet:cloud:hit', (e, hit) => {
 
 function showCloudNote(text, tag, secs, big, id = '') {
   if (!win || win.isDestroyed()) return false
+  // 余额只短暂显示。正在聊天、折叠了草稿或正在对讲时走原气泡，不写入聊天流。
+  if (tag === '余额' && (chatOpen || cloudNote?.collapsed || voiceTurn || !BrowserWindow)) return false
   if (chatOpen || cloudNote?.collapsed) {
     sendChat(tag === '语音对讲' ? '__chatHint' : '__chatAppend', text, id)
     // 窗口被用户折叠时保留草稿。新提示只更新预览，不启动销毁聊天窗的计时器。
@@ -2375,7 +2388,7 @@ function openChatWin() {
   win?.webContents.executeJavaScript('window.__hideBubble && window.__hideBubble()').catch(() => {})
   if (!showCloud()) { chatOpen = cloudFocus = false; return }
   pushChatHistory()
-  if (note && !note.collapsed) sendChat(note.tag === '语音对讲' ? '__chatHint' : '__chatAppend', note.text, note.id)
+  if (note && !note.collapsed && note.tag !== '余额') sendChat(note.tag === '语音对讲' ? '__chatHint' : '__chatAppend', note.text, note.id)
   reportChatState()
   applyTrayMenu()
 }

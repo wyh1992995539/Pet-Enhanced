@@ -61,7 +61,9 @@
 | POST | `/electron-install` | 两档自动安装（已装则跳过并提示）：① 有 npm-cli.js 和客户端 `package.json` → 在 `app/` 下用 `npm install --no-save electron@<固定版本>`（注入 `ELECTRON_MIRROR=<electronMirror>`，默认 npmmirror，真机直连 github release 会 fetch failed；不走 shell），**npm 失败自动回退 ②**；② 没有 npm（DSH 自带运行时不带 npm-cli、目标电脑可能没装 Node）→ **zip 直装**：从同一镜像下载 electron 官方 zip（版本取 `app/package.json`），Node 自带 zlib 纯 JS 解压到 `app/node_modules/electron/dist/`（官方 zip 是扁平包，先解到临时目录认出 payload 根再搬进 `dist/`，与 npm 布局一致），零环境依赖。**解压/搬运/清理必须走 `original-fs`**（宿主是 Electron，主进程 `node:fs` 的 asar 补丁会把写 `resources/default_app.asar` 拦成 `Invalid package <path>`；详见下方「Electron 安装」）。返回进度摘要 |
 | POST | `/launch` | 分离进程启动 `electron.exe main.js`。**启动前必须清掉子进程环境的 `ELECTRON_RUN_AS_NODE`**（宿主环境必带，不清则 Electron 以纯 Node 模式启动即崩）。已有心跳或存活进程则提示。新进程通过 3.5 秒启动检查后才把 PID 记进 `process.json`；启动失败会在响应和模块日志中说明，后续退出会清除进程记录 |
 | POST | `/stop` | 停止当前或正在启动的桌宠，清理进程记录和旧心跳，记录当前会话的手动停止操作。 |
-| GET | `/ext/pet/balance` | **DeepSeek 余额**（2026-11-07，客户端右键菜单「查看余额」用）。成功 → `{ok:true, text:'余额 ¥xx.xx（已用 ¥yy）'}`（HTTP 200）；失败 → `{ok:false, reason:'no-key'\|'http-<status>'\|'http-timeout'\|…}`（HTTP 502）。key 来源按序：`petHooks.balanceKey`（测试）→ 环境变量 `DEEPSEEK_API_KEY` → `<DSH_HOME|~/.dsh>/.credentials.yaml` 的 `DEEPSEEK_API_KEY` 字段（只读解析）；**没 key 绝不发网络请求**。请求 DeepSeek 官方 `GET https://api.deepseek.com/user/balance`（Bearer，20s 超时），结果（成功失败都算）内存缓存 60s 防刷 |
+| GET | `/balance` | 本机桌宠使用 `x-pet-token` 认证。成功返回 `{ok:true,available,text,balance,currency,balances:[{currency,total,paid,gifted}]}`，金额均为十进制字符串，多币种分别显示。`balance` 和 `currency` 兼容旧客户端，指首项。失败返回 502 和 `{ok:false,reason,message}`。无令牌、非本机、禁用或方法错误在查询前拒绝。 |
+
+本机端口的完整路径为 `/aurabot/api/balance`，兼容 `/aurabot/api/ext/pet/balance`。本机认证后的 `/status` 通过 `balanceConfigured` 标识是否设置环境变量，不校验账户有效性。查询使用宿主进程的 `DEEPSEEK_API_KEY` 和 [DeepSeek 余额接口](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/)，不使用聊天服务商的自定义地址，不跟随跳转，不读取其他密钥。不向 Electron 或安装子进程传递该变量。请求超时 12 秒，不自动重试。并发请求合并，按密钥区分，成功缓存 30 秒，失败缓存 5 秒，卸载时取消请求并清空缓存。
 
 > 实现细节：模块 route 是全路径**精确匹配**（`mods.handle` 不做前缀匹配），所以素材路由是按文件
 > 一条条注册的（`ensureAssetRoutes()`：启动时 + 每次 `/config` `/packs` `/pack` 时刷新）。
@@ -249,7 +251,7 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
 | `petGravity` | 1400 | 重力（px/s²，200~4000）：越界钳到边界、坏值回落默认；经 `/config` 的 `physics.gravity` 下发给客户端（1.0.14 起） |
 | `petRestitution` | 0.78 | 弹力（0.3~0.95）：越界钳到边界、坏值回落默认；经 `physics.restitution` 下发（1.0.14 起） |
 | `petAnimRate` | 1 | 动作频率倍率（0.5~2，步进 0.1）：挤压/动画节奏按它缩放；越界钳到边界、坏值回落默认；经 `/config` 的 `animRate` 下发（1.0.14 起） |
-| `petShowBalance` | true | 右键菜单「查看余额」显隐：只有显式 false 才关；经 `/config` 的 `balanceEnabled` 下发（1.0.14 起） |
+| `petShowBalance` | true | 关闭后隐藏「查看余额」并禁用查询。通过 `/config` 的 `balanceEnabled` 下发。 |
 | `petClickChase` / `petTeaseChase` | **false** / **false** | 🔴 抓鼠标两开关（2026-11-07 起默认关）：「点击追鼠标」「晃鼠标勾引追」。**任一为 false 就把 `chase_cursor` 合并进禁用清单**（AI 动作表、反应层、聊天联动简报同一份口径）；两个都开才解锁 |
 
 ### 4.4 对话框（petChat：主人找她聊的小窗；设计稿 docs/PET-CHAT-DESIGN.md）
@@ -390,5 +392,5 @@ physics 移植（弹簧/软钳速/抛体/松手初速/挤压/落地吸附）、*
 
 ## 9. 不做清单（防返工，对齐 PROJECT_MAP §17.5）
 
-不引入 dsh-pet 的协议/state 计数器长轮询、不做无鉴权、不做余额/工作状态/系统通知、
+不引入 dsh-pet 的协议/state 计数器长轮询、不做无鉴权、不复用其余额钱包、
 不用它的 edge-tts（aurabot 已有 voice 模块）、不整包嵌它的渲染端、不在插件目录放任何 .webm。

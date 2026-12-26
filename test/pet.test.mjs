@@ -2373,27 +2373,54 @@ test('1.0.14：开关布尔口径——balanceEnabled !== false、click/teaseCha
   assert.equal(truthy.json.teaseChase, false)
 })
 
-test('1.0.14：/balance 默认诚实降级（ok:false）；注入 petHooks.fetchBalance 时透传结果', async () => {
-  // 默认：插件拿不到 DeepSeek key，回 ok:false + 友好文案（绝不造假数据）
+test('余额接口区分未配置、有效金额和网络故障，认证先于查询，密钥不外发', async () => {
   const env = startModule()
   const r = await env.call('/balance')
   assert.equal(r.status, 502)
   assert.equal(r.json.ok, false)
-  assert.ok(r.json.message, '带友好文案给客户端气泡')
-  // 注入：未来宿主开放 key 通道时，petHooks.fetchBalance 注入实现，路由透传 { ok, balance, currency }
-  const env2 = startModule({ hooks: { fetchBalance: async () => ({ ok: true, balance: '10.00', currency: 'CNY' }) } })
+  assert.equal(r.json.reason, 'no-key')
+  assert.match(r.json.message, /DEEPSEEK_API_KEY/)
+  const balanceKey = 'sk-fake-pet-balance-test'
+  let calls = 0
+  const hooks = { balanceKey, balanceRequest: async () => {
+    calls++
+    return Response.json({ is_available: true, balance_infos: [
+      { currency: 'CNY', total_balance: '10.00', topped_up_balance: '8.50', granted_balance: '1.50' },
+    ] })
+  } }
+  const env2 = startModule({ hooks })
+  for (const path of ['/status', '/config', '/events']) {
+    const response = await env2.call(path, { query: { wait: '0' } })
+    assert.ok(!response.raw.includes(balanceKey))
+  }
+  assert.equal((await env2.call('/balance', { token: 'deadbeef'.repeat(6) })).status, 401)
+  assert.equal((await env2.call('/balance', { socket: '203.0.113.9' })).status, 403)
+  assert.equal((await env2.call('/balance', { headers: { 'x-forwarded-host': 'proxy.invalid' } })).status, 403)
+  assert.equal((await env2.call('/balance', { method: 'POST', json: {} })).status, 405)
+  assert.equal((await env2.call('/balance', { headers: { origin: 'https://example.invalid' } })).status, 403)
+  const disabled = startModule({ settings: { petShowBalance: false }, hooks })
+  assert.equal((await disabled.call('/balance')).status, 403)
+  const remote = startModule({ settings: { publicBaseUrl: 'https://example.invalid' }, hooks })
+  assert.equal((await remote.call('/balance')).status, 403)
+  assert.equal(calls, 0)
   const r2 = await env2.call('/balance')
   assert.equal(r2.status, 200)
-  assert.deepEqual(r2.json, { ok: true, balance: '10.00', currency: 'CNY' })
+  assert.equal(r2.headers['Cache-Control'], 'no-store')
+  assert.equal(r2.json.balance, '10.00')
+  assert.equal(r2.json.currency, 'CNY')
+  assert.equal(r2.json.text, '¥10.00\n充值  ¥8.50\n赠金  ¥1.50')
+  assert.ok(!r2.raw.includes(balanceKey))
+  assert.equal(calls, 1)
+  env2.api.saveSettings({ petShowBalance: false })
+  assert.equal((await env2.call('/balance')).status, 403, '关闭开关后也不能返回缓存金额')
+  assert.equal(env2.sentToQQ.length + env2.thinkCalls.length + env2.memAdds.length, 0)
   // 注入抛错也不炸：兜底回 ok:false（key 绝不出现在响应里）
-  const env3 = startModule({ hooks: { fetchBalance: async () => { throw new Error('sk-xxx 泄漏尝试') } } })
+  const env3 = startModule({ hooks: { balanceKey, balanceRequest: async () => { throw new Error('sk-xxx 泄漏尝试') } } })
   const r3 = await env3.call('/balance')
   assert.equal(r3.status, 502)
   assert.equal(r3.json.ok, false)
   assert.ok(!r3.raw.includes('sk-xxx'), '注入抛出的内容绝不透传（防 key 进响应）')
-  // 鉴权：坏令牌 401，与其它路由同口径
-  const bad = await env.call('/balance', { token: 'deadbeef'.repeat(6) })
-  assert.equal(bad.status, 401)
+  assert.ok(!env3.warnings.join('').includes('sk-xxx'))
 })
 
 // ---------- 渲染页静态自检：index.html 不许有重复声明（1.0.15 真实翻车回归） ----------

@@ -43,7 +43,11 @@
   #noteText[role="button"] { cursor: pointer; }
   #noteText.long { top: 40%; bottom: 9%; right: 12%; font-size: 14px; font-weight: 500; text-wrap: pretty; }
   #noteText.big { font-size: 15px; }
+  #noteText.big.balance { font-size: 13px; color: #46628a; line-height: 1.42; font-variant-numeric: tabular-nums; }
+  #noteText.big.balance::first-line { font-size: 20px; font-weight: 650; color: #233f70; }
   #bubble header:has(+ #noteClose + #noteText.long) { top: 19%; }
+  #bubble:has(#noteText.balance) header { font-size: 13px; gap: 5px; }
+  #bubble:has(#noteText.balance) #noteClose { right: 16%; }
   #bubble .whale { right: 5%; bottom: 6%; width: 31px; }
   #voice header { left: 16%; top: 16%; }
   #timer { position: absolute; right: 19%; top: 17%; color: #386ca8; font-weight: 600; font-size: 14px;
@@ -117,6 +121,8 @@
       <path d="M4.5 11.5a7.5 7.5 0 0015 0M12 19v3"/></g>
     <g id="message"><path d="M21.5 11c0 5-4 9-9.5 9-1 0-2.5-.2-3.6-.6L3 21l1.6-4.6A8.7 8.7 0 012.5 11c0-5 4-9 9.5-9s9.5 4 9.5 9Z"/>
       <path d="M8 11h.1M12 11h.1M16 11h.1" stroke-width="2.6"/></g>
+    <g id="wallet"><path d="M18 7V4.5A1.5 1.5 0 0 0 16.2 3L5 5.3A2.5 2.5 0 0 0 3 8v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2H4"/>
+      <path d="M21 11h-4a2.5 2.5 0 0 0 0 5h4"/></g>
     <g id="plane"><path d="M20 3.6L3.7 10c-1 .4-.9 1.4.1 1.7l6 2.2 2.3 6.1c.4.9 1.5 1 1.9 0l6.9-15.4q.5-1.5-.9-1Z"/>
       <path d="M10 14L20 4"/></g>
   </defs>
@@ -256,7 +262,10 @@ $('foot').onsubmit = e => {
 }
 function setNote({ note, canChat }) {
   const el = $('noteText')
-  $('noteTag').textContent = note.tag
+  const balance = note.tag === '余额'
+  $('noteTag').textContent = balance ? 'DeepSeek 余额' : note.tag
+  $('bubble').querySelector('header use').setAttribute('href', balance ? '#wallet' : '#message')
+  el.classList.toggle('balance', balance)
   // 短句优先在标点处断行，长文仍可滚动查看全文。
   el.textContent = note.text.replace(/^([^\n]{5,11}[，。！？、])([^\n]{4,11})$/u, '$1\n$2')
   el.scrollTop = 0
@@ -319,6 +328,7 @@ ipcRenderer.on('pet:cloud:view', (_e, data) => {
   document.body.dataset.state = data.state || ''
   for (const id of ['shape', 'rim', 'tint']) $(id).setAttribute('d', paths[data.mode])
   if (data.mode === 'bubble') setNote(data)
+  else if ($('noteText').classList.contains('balance')) $('noteText').textContent = ''
   if (data.mode === 'voice') setVoice(data)
   if (data.mode === 'chat') {
     $('mic').hidden = !data.voice

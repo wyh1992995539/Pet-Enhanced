@@ -1,6 +1,13 @@
 import { execFile } from 'node:child_process'
 import { win32 } from 'node:path'
 
+// 余额密钥只由宿主使用，不让 Electron、安装脚本或进程检测命令继承。
+export function petChildEnv(source = process.env) {
+  const env = { ...source }
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'DEEPSEEK_API_KEY') delete env[key]
+  return env
+}
+
 // DSH 桌面版可能直接载入插件，也可能在 Electron 的 Node 子进程中载入。
 // 普通 Node、测试进程及其他 Electron 宿主都不应启动本机桌宠。
 export function desktopPid(runtime = process) {
@@ -19,7 +26,7 @@ export function desktopSession(pid, run = execFile) {
   return new Promise((resolve) => {
     run(ps, ['-NoProfile', '-NonInteractive', '-Command',
       `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`],
-    { windowsHide: true, timeout: 4000, maxBuffer: 4096 }, (err, stdout) => {
+    { windowsHide: true, timeout: 4000, maxBuffer: 4096, env: petChildEnv() }, (err, stdout) => {
       const ticks = String(stdout).trim()
       resolve({ pid, session: pid + '-' + (!err && /^\d{1,20}$/.test(ticks) ? ticks : '0') })
     })
