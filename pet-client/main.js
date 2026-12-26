@@ -546,7 +546,7 @@ function startThrow(vx, vy) {
   const finish = () => {
     stopThrow()
     if (win && !win.isDestroyed()) {
-      clampWindowToArea() // 收尾兜底：把窗口贴回工作区（粗钳整窗，足够收口）
+      clampWindowToArea() // 同一工作区内，正常触地后这里应当无需再移动窗口。
       applyFitWindow(true) // 飞行期间被跳过的窗高调整也在这里补
       win.webContents.executeJavaScript('window.__onThrowEnd && window.__onThrowEnd()').catch(() => {})
     }
@@ -565,13 +565,13 @@ function startThrow(vx, vy) {
     const bounds = physics.throwBounds({
       W: area.width,
       H: area.height,
-      bodyW: body.width,
-      bodyH: body.height,
-      offsetX: body.offsetX,
+      // 左右和底部与拖拽、停稳时使用相同的窗口边界。否则触地后会向上跳
+      // 16 DIP，靠边停下还会横移。顶部仍允许透明的气泡区在屏幕外。
+      bodyW: w,
+      bodyH: h - body.offsetY,
       offsetY: body.offsetY,
       areaX: area.x, // 绝对边界（新入参，向后兼容缺省 0）
       areaY: area.y,
-      sideAllow: Math.round(body.width * 0.08), // 身体左右各内缩一点才贴边反弹
     })
     let impact = 0
     const n = physics.throwSubsteps(st.vx, st.vy, dt)

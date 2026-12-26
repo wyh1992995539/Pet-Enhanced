@@ -34,6 +34,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
   const display = { bounds: area, workArea: area, scaleFactor: dpi }
   const cursor = { x: x + 140, y: y + 128 }
   const rect = {}
+  const moves = []
   const scripts = []
   const messages = []
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
@@ -77,6 +78,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
           rect.width += Math.abs(rect.x % 2)
           rect.height += Math.abs(rect.y % 2)
         }
+        moves.push({ ...rect })
       }
     },
     Tray: class { setToolTip() {} isDestroyed() { return true } },
@@ -108,7 +110,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
   await flush()
   emit('fit', 264)
   return {
-    rect, cursor, scripts, messages, emit, tick,
+    rect, cursor, scripts, messages, moves, emit, tick,
     async wander() {
       respond(response({ events: [{ type: 'behavior', action: 'wander' }] }))
       await flush()
@@ -162,6 +164,29 @@ test('关闭松手落地时，拖动中的气泡高度变化在松手后补齐�
   tick(1000)
   assert.equal(rect.height, 360)
   assert.equal(rect.y + rect.height, bottom)
+})
+
+test('落地过程和停稳使用同一底边，原地松手不下沉再跳回', async () => {
+  const { rect, emit, tick, moves } = await client({ y: 400 })
+  emit('drag-start')
+  emit('drag-end', false)
+  tick(11_000)
+  assert.equal(rect.y + rect.height, 1080)
+  assert.equal(Math.max(...moves.map(m => m.y + m.height)), 1080)
+  moves.length = 0
+  emit('drag-start')
+  emit('drag-end', true)
+  tick(500)
+  assert.ok(moves.every(m => m.y === rect.y))
+})
+
+test('靠右甩出时反弹和最终停靠遵守同一右边界', async () => {
+  const { moves, emit, tick } = await client({ x: 1637, y: 792 })
+  emit('throw', { vx: 850, vy: 500 })
+  tick(11_000)
+  // 子步可能在同一帧内触边后已经往回走，检查所有实际呈现帧以及反弹方向。
+  assert.ok(moves.every(m => m.x + m.width <= 1920))
+  assert.ok(moves.at(-1).x < 1637)
 })
 
 for (const [surface, y, vy] of [['地面', 750, 1800], ['顶部', 64, -1800]]) {
