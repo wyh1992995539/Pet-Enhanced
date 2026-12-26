@@ -406,12 +406,17 @@ test('旧客户端 WebM 保留已配置的识别服务，探活和上传均禁�
   assert.equal(http.mock.calls[1].arguments[1].body.get('file').name, 'speech.webm')
 })
 
-test('模型调用和语音合成异常各自报告正确阶段', async () => {
-  const env = startModule({ hooks: { asrProbe: asrReady, callAsr: fakeAsr, callTts: () => { throw new Error('合成异常') } } })
+test('模型调用和语音合成异常各自报告正确阶段，未完成的语音不共享', async () => {
+  const env = startModule({ hooks: { asrProbe: asrReady, callAsr: async () => '我喜欢看海', callTts: () => { throw new Error('合成异常') } } })
+  let writes = 0
+  const use = env.api.use
+  env.api.use = id => id === 'memory' ? { ...use(id), add: () => { writes++ } } : use(id)
   env.setThinkReply('收到')
   assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'tts-failed')
   env.throwThink('模型异常')
   assert.equal((await env.call('/voice/talk', postRecording)).json.error, 'think-failed')
+  assert.equal(writes, 0)
+  assert.equal(env.exports.status().chat.memorySync.recent, 0)
 })
 
 for (const reason of ['断连', '超时']) {

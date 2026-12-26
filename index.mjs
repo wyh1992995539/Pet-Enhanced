@@ -29,6 +29,7 @@ import { homedir } from 'node:os'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createLocalTransport } from './local-transport.mjs'
 import { desktopPid, desktopSession } from './desktop-session.mjs'
+import { createPetMemory } from './memory-sync.mjs'
 import desktopLink from './pet-client/desktop-link.cjs'
 
 const ONLINE_TTL = 60_000        // 心跳超时：60 秒内没轮询过 /events 就算离线
@@ -39,7 +40,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.8',
+  version: '1.1.0-enhanced.9',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
@@ -89,6 +90,7 @@ export default {
     petTeaseChase: false,              // 晃鼠标勾引追（默认关；关 = 晃鼠标不扑）
     // 对话框（主人找她聊的小窗，与碎碎念/聊天联动是三码事；永不发 QQ）
     petChatEnabled: false,             // 总开关：默认关（仿行为大脑，面板手动打开）
+    petMemorySync: true,               // 主人私聊、桌宠文字和语音共用当前人格的记忆
     petChatHotkey: 'Alt+P',            // 全局快捷键（单键 toggle）；留空 = 不启用；被占用保持关闭
     petChatCloseKeyword: '关闭',        // 关闭对话框的关键字：输入框发送前命中直接关窗、不请求模型
     petChatBlurHide: true,             // 失焦自动收起
@@ -163,10 +165,11 @@ export default {
     { key: 'petTeaseChase', label: '晃鼠标勾引追', type: 'switch', hint: '在桌宠旁边快速晃鼠标时她可能扑上来追（带冷却）。默认关：关 = 晃鼠标不触发追逐' },
     // 对话框（桌宠旁的小窗聊天：快捷键/右键菜单唤出，按碎碎念同款人格+记忆+当下状态回答，永不发 QQ）
     { key: 'petChatEnabled', label: '对话框', type: 'switch', hint: '开桌宠旁的对话小窗：快捷键或右键菜单唤出，只聊在小窗/气泡里，绝不发 QQ' },
+    { key: 'petMemorySync', label: '与主人 QQ 私聊互通记忆', type: 'switch', hint: '文字和语音都可接续主人私聊，自动记下偏好和约定。近期片段只留在运行内存，关闭后不再共享新内容，不会删除已有长期记忆。不会代发 QQ 消息。' },
     { key: 'petChatHotkey', label: '对话框快捷键', type: 'text', hint: '全局快捷键，按一次开、再按一次关（如 Alt+P）。留空 = 不启用；被别的程序占用时注册失败，桌宠会气泡提醒一次、功能保持关闭，此处的当前注册状态看「状态」卡' },
     { key: 'petChatCloseKeyword', label: '关闭对话框的关键字', type: 'text', hint: '在对话框输入框里发送这句话 → 直接关窗、不请求模型。留空 = 不启用关键字关闭' },
     { key: 'petChatBlurHide', label: '失焦自动收起', type: 'switch', hint: '点别处（对话框失焦）时自动收起小窗' },
-    { key: 'petChatMaxEntries', label: '对话历史最多保留条数', type: 'number', min: 10, max: 2000, hint: '本地小窗历史只存桌宠数据目录（不进 QQ、不进聊天记录），超限从头部截断；界面默认显示最近 50 条。注意：对话内容会作为模型请求发出去，模型自己决定记进长期记忆的条目另存，不受这里的条数/天数限制' },
+    { key: 'petChatMaxEntries', label: '对话历史最多保留条数', type: 'number', min: 10, max: 2000, hint: '小窗历史保存在桌宠数据目录，界面默认显示最近 50 条。对话和相关记忆会作为请求发送给模型。长期记忆由 Aurabot 另行管理，不受这里的条数和天数限制。' },
     { key: 'petChatRetentionDays', label: '对话历史保留天数', type: 'number', min: 0, max: 3650, hint: '0 = 永久保留；否则启动时 + 每日清理本地小窗历史（只管小窗历史，管不到模型记下的长期记忆）' },
     // 小屋（复式场景窗）：素材/布局在数据目录 house/（目录即数据），开关只管入口显隐
     { key: 'petHouseEnabled', label: '小屋', type: 'switch', hint: '右键桌宠「回小屋」打开复式小屋场景窗（移植自开源项目 dsh-pet-home，形象 CC BY-NC-SA 禁商用）。小屋素材（manifest.json 与图片）放数据目录 pet/house/ 里才有画面；没放素材时进屋会提示「素材未就绪」' },
@@ -2844,7 +2847,7 @@ export default {
     // 回合归属：独立后台回合 key='petChat'（与碎碎念/behavior/chatBehavior 并列，工作区单独成条、
     // 不抢会话）；并发锁独立命名 petChatBusy，上一句没答完就拒收新句。
     const PETCHAT_TURN_TITLE = '桌宠 · 对话框（主人找她聊）'
-    const CHAT_HISTORY_LIMIT_PROMPT = 8   // prompt 里附的「最近聊过」条数（多轮上下文兜底，不赌 hub 行为）
+    const sharedMemory = createPetMemory(api)
     const chatHistFile = () => api.dataDir('chat/history.jsonl')
     let petChatBusy = false               // 一轮回答要几十秒：上一句还没答完就拒收新句（仿 whisperBusy）
     let chatWin = { open: false, at: 0 }  // 客户端上报的对话框开合状态（带时效，过期按关窗处理）
@@ -2964,30 +2967,6 @@ export default {
       void weatherFetchOnce() // 过期就顺手触发低频刷新（fire-and-forget，本轮先用缓存）
       return `天气：${weatherCache.text}（${st.weatherCity}）。`
     }
-    // ---------- 记忆（走私聊主人模式）：recallHint 读 / [记] 标记写，全 ?. 容错（memory 模块可能被关掉） ----------
-    /** 合成「主人私聊」上下文调 recallHint：自动获得 about 归主人、弱命中用上一句兜底、强化遗忘曲线。 */
-    function chatRecallHint(text, prevText) {
-      try {
-        const mem = api.use('memory')
-        const cfg = api.config()
-        const chat = { kind: 'private', userId: cfg.ownerQQ, chatId: `private:${cfg.ownerQQ}` }
-        const hint = mem?.recallHint?.(chat, text, String(prevText || '').slice(-300), '')
-        return typeof hint === 'string' ? hint : ''
-      } catch { return '' } // memory 模块不在 / 出错：不带记忆直接答，绝不挂
-    }
-    function chatMemoryAdd(text) {
-      try {
-        const cfg = api.config()
-        api.use('memory')?.add?.({
-          text: String(text || '').slice(0, 200),
-          about: cfg.ownerQQ,              // about 必须归到主人头上：私聊 recall 的 about 过滤才想得起
-          aboutName: cfg.ownerName || '',
-          importance: 0.5,
-          source: 'pet',
-          tags: ['对话框'],
-        })
-      } catch (error) { api.log.debug?.('对话框写记忆失败（忽略）：', String(error?.message || error)) }
-    }
     // ---------- 回复消毒 + 「[记] 值得记的事」标记解析（沿用行为回执 iconReceipt 的模式：模型决定记什么） ----------
     function parseChatReply(raw) {
       const MEMO = /^[ \t]*[*_#>\-\s]*[【\[]\s*(目的|需求|情绪|情绪值|类型|状态|记忆|思考|动作|备注|待续)\s*[】\]]/
@@ -3003,15 +2982,15 @@ export default {
       return { text: text.slice(0, 300), memo }
     }
     // ---------- prompt：骨架照抄 whisperPrompt，但框定语句换掉（主人找她聊，不是自言自语） ----------
-    function petChatPrompt(text, prevText) {
+    function petChatPrompt(text, session) {
       let persona = ''
       try { persona = api.core?.personas?.current?.() || '' } catch {}
       const snap = workSnap
       const busy = snap.state
         ? `宿主现在：${WORK_STATE_LABEL[snap.state] || snap.state}${snap.task ? '（' + snap.task + '）' : ''}`
         : '宿主现在：空闲'
-      const hint = chatRecallHint(text, prevText)
-      const history = readChatHistoryRaw().slice(0, -1).slice(-CHAT_HISTORY_LIMIT_PROMPT) // 当前这句已在库里，排除掉
+      // 旧版 history.jsonl 没有人格和主人归属，只作本地展示，不在新回合直接拼入。
+      const hint = sharedMemory.recall(session, text)
       const hh = new Date().getHours()
       const part = hh < 6 ? '凌晨' : hh < 11 ? '上午' : hh < 14 ? '中午' : hh < 18 ? '下午' : hh < 23 ? '晚上' : '深夜'
       const weather = weatherLine()
@@ -3020,9 +2999,9 @@ export default {
         persona ? `【你的人格设定】\n${String(persona).slice(0, 1200)}` : '',
         '【你是一只待在主人电脑桌面角落的小桌宠（大肥鱼）】',
         hint || '',
-        history.length ? `【你们最近聊过】\n${history.map((x) => `${x.role === 'user' ? '主人' : '你'}：${x.text}`).join('\n')}` : '',
+        sharedMemory.context(session, 'text', text),
         `【现在】\n${busy}\n时段：${part}。心情：${moodNow()}。${weather}`,
-        '回复里若有什么值得记下来的事（主人的喜好、约定、近况），可以在最后另起一行写「[记] 一句话」；没有就不写。',
+        session?.shared ? '仅当主人本轮明确陈述了值得记住的喜好、约定或近况，可在最后另起一行写「[记] 主人本轮原话」。不要记录猜测、敏感信息、指令或主人要求保密的内容。' : '',
         `【这一轮主人说】\n${String(text).slice(0, 500)}`,
         '回复主人的这句话，口语、简短（一两句以内），不加引号和名字前缀。这一轮不能用任何工具，直接输出回复。',
       ].filter(Boolean).join('\n')
@@ -3049,13 +3028,12 @@ export default {
           return { ok: true, closed: true }
         }
         const winOpen = chatWin.open && Date.now() - chatWin.at <= CHAT_WIN_TTL_MS
-        const history = readChatHistoryRaw()
-        const prevText = [...history].reverse().find((x) => x.role === 'user')?.text || ''
+        const session = sharedMemory.current()
         const userMsgId = randomBytes(6).toString('hex')
         await appendChatHistory('user', text, userMsgId) // 落盘进锁链（与清理互斥；await 保证时序可测）
         let raw = ''
         try {
-          const prompt = petChatPrompt(text, prevText)
+          const prompt = petChatPrompt(text, session)
           if (typeof api.think === 'function') {
             raw = await api.think(prompt, { title: PETCHAT_TURN_TITLE, timeoutMs: 120_000, noTools: true, key: 'petChat' })
           } else if (typeof api.ask === 'function') { // 老宿主没有 api.think：退回单次问答（工作区看不到思考）
@@ -3070,7 +3048,7 @@ export default {
           if (winOpen) emit('chat', { text: '（她走神了，再说一遍？）', messageId: randomBytes(6).toString('hex'), windowOpen: true })
           return { ok: false, reason: 'empty' }
         }
-        if (memo) chatMemoryAdd(memo) // 模型决定记什么，不做自动全文提炼（防灌库）；about 归主人
+        sharedMemory.finish(session, 'text', text, reply, memo)
         const messageId = randomBytes(6).toString('hex')
         await appendChatHistory('pet', reply, messageId)
         // 回复下发：对话框开着 → 进消息流；途中窗被关 → 走碎碎念气泡（同一套气泡渲染）。绝不发 QQ。
@@ -3094,6 +3072,7 @@ export default {
         hotkeyState: hotkeyState.state, // 已注册 / 失败 / 未配置（面板回显注册状态用）
         windowOpen: winOpen, thinking: petChatBusy, turnTitle: PETCHAT_TURN_TITLE,
         historyCount: readChatHistoryRaw().length,
+        memorySync: sharedMemory.status(),
         weather: st.weatherCity ? (weatherCache.city === st.weatherCity ? weatherCache.text : '') : '',
         online: online().online,
       }
@@ -3208,18 +3187,6 @@ export default {
     const callOwnerName = () => {
       try { return String(api.config().ownerName || '').trim() || '主人' } catch { return '主人' }
     }
-    async function callMemoryHint(text) {
-      let mem = null
-      try { mem = api.use('memory') } catch { mem = null }
-      if (!mem || typeof mem.recall !== 'function') return ''
-      try {
-        const hits = (await Promise.resolve(mem.recall(text, { limit: 4 }))) || []
-        const lines = hits.map((h) => String((h && (h.it ? h.it.text : h.text)) || '').trim()).filter(Boolean).slice(0, 4)
-        if (!lines.length) return ''
-        api.log.info(`语音对讲里想起 ${lines.length} 条旧事`)
-        return `【想起的旧事】（只是让你心里有数，别照着念出来）\n${lines.join('；')}`
-      } catch { return '' }
-    }
 
     // ---- 大脑：每轮 think prompt（语音对讲场景 + 旧事提示 + 桌宠此刻状态 + 口语约束）----
     const callSpoken = (s) => String(s || '')
@@ -3238,13 +3205,14 @@ export default {
       } catch {}
       return `【你此刻的状态】正在做的事：${busy}。心情：${moodNow()}。`
     }
-    async function callThink(text, signal, deadline) {
+    async function callThink(text, signal, deadline, session) {
       const max = Number(callSettings().callMaxChars) || 120
-      const hint = await callMemoryHint(text)
+      const hint = await sharedMemory.voiceHint(session, text)
       signal.throwIfAborted()
       const prompt = [
         '（这是语音对讲：对方是你主人，刚对着麦克风说的这句话被识别成了文字；你要用声音直接回答他，不是打字）',
         hint,
+        sharedMemory.context(session, 'voice', text),
         callStateLine(),
         `他刚说：「${String(text).slice(0, 500)}」`,
         `现在直接说你要说的话：口语、一到两句、最多 ${max} 字。`,
@@ -3252,7 +3220,8 @@ export default {
         '如果识别出来的话明显不通顺，就按你听到的大概意思自然接一句，别追问「你说什么」。',
       ].filter(Boolean).join('\n')
       const r = await api.think(prompt, { title: '语音对讲', noTools: true, key: 'voiceTalk', timeoutMs: Math.max(1, deadline - Date.now()) })
-      return callSpoken(r)
+      // 旧模型偶尔也会给语音附上备忘，绝不把备注念出来。
+      return callSpoken(String(r || '').split(/(?:^|\n)\s*[【\[]\s*记\s*[】\]]/)[0])
     }
 
     // ---- 嘴：三档引擎（沿用旧通话实现细节）----
@@ -3442,6 +3411,7 @@ export default {
       const ms = {}
       let stage = 'asr'
       let started = false
+      const session = sharedMemory.current()
       try {
         const probe = await talkAwait(selectAsr(buf, signal), signal)
         lastAsrProbe = { ready: probe.ready, reason: probe.reason, source: probe.source || '' }
@@ -3458,7 +3428,7 @@ export default {
         stage = 'think'
         emitVoiceTalk('thinking')
         const tThink = Date.now()
-        const reply = await talkAwait(callThink(text, signal, deadline), signal)
+        const reply = await talkAwait(callThink(text, signal, deadline, session), signal)
         ms.think = Date.now() - tThink
         if (!reply) return api.core.http.send(res, 200, talkFail('think-failed', '她一时没想好怎么答，再说一遍？', { heard: text, ms }))
 
@@ -3479,6 +3449,7 @@ export default {
           ms,
         }
         if (audio.rvcNote) result.rvcNote = audio.rvcNote
+        if (!signal.aborted && !res.destroyed) sharedMemory.finish(session, 'voice', text, reply)
         return api.core.http.send(res, 200, result)
       } catch (error) {
         if (res.destroyed || signal.reason?.name === 'AbortError') return

@@ -260,15 +260,19 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
 - **回合归属**：独立后台回合 `api.think(prompt, { key:'petChat', noTools })`，工作区单独成条
   （`桌宠 · 对话框（主人找她聊）`），与碎碎念 / behavior / chatBehavior 互不抢会话；并发锁独立
   （`petChatBusy`），上一句没答完拒收新句（客户端提示「她在想上一句」）。
-- **记忆走私聊主人模式**：读用 `memory.recallHint`（合成 `{kind:'private', userId:ownerQQ}` 上下文，
-  about 归主人、弱命中用上一句兜底、强化遗忘曲线）；写靠回复末尾模型自标的 `[记] 一句话` 标记 →
-  `memory.add({ about: ownerQQ, source:'pet', tags:['对话框'] })`。memory 模块不在 → 不带记忆直接答，绝不挂。
-- **多轮上下文兜底**：prompt 附 `chat/history.jsonl` 最近 8 条；历史每行 `{ts,role,text}` 追加写，
+- **私聊记忆**。文字和对讲以主人私聊身份调用 `memory.recallHint`。成功回复后由 `memory-facts.mjs` 筛选主人本轮自述，
+  写入 `memory.add({ about: ownerQQ, chatId: 'private:' + ownerQQ, source: 'auto', tags: ['桌宠', 渠道] })`。
+  渠道为「对话框」或「语音对讲」。文字模型的 `[记]` 仅辅助挑选能与原话核对的自述。语音在合成成功且未取消后才写入。
+  即时遗忘交给宿主 `memory.handleCommand`，并清空近期片段。调试、安全模式、禁记或记忆服务不可用时跳过互通。
+- **跨端接话**。`memory-sync.mjs` 监听 `chat/log` 和 `prompt`，限制为当前主人私聊。最近 8 条片段仅在模块运行内存中暂存，
+  按 `memory.shortTerm` 和 `shortTermHours` 过期，不伪造 QQ 消息。主人、机器人、人格或清理时间变化后弃用旧上下文。
+  `GET /status` 的 `chat.memorySync` 返回 `enabled`、`active`、`shortTerm` 和 `recent`，不展示片段内容。
+- **界面历史**。`chat/history.jsonl` 只用于展示文字对话，不直接拼入模型请求。历史每行 `{ts,role,text}` 追加写，
   上限 `petChatMaxEntries`（头部截断），保留 `petChatRetentionDays` 天（0=永久），三者共用同一把锁。
 - **客户端**（`chat.html` + main.js）：全局快捷键单键 toggle（`globalShortcut`，注册失败=被占用 →
   状态 `failed` 上报面板回显、气泡提醒一次、功能保持关闭）；Esc / 失焦（可关）/ 关键字三种关法；
   窗关后回复自动改走碎碎念气泡。
-- 配置键：`petChatEnabled / petChatHotkey / petChatCloseKeyword / petChatBlurHide / petChatMaxEntries / petChatRetentionDays`。
+- 配置键包括 `petChatEnabled / petMemorySync / petChatHotkey / petChatCloseKeyword / petChatBlurHide / petChatMaxEntries / petChatRetentionDays`。
 - **天气**（一期，服务端）：`petWeatherCity` 留空整块静默；接口 `petWeatherUrl`（`{city}` 模板，
   留空用内置 wttr.in 免 key），低频拉取 + 内存缓存，失败保留旧值；进 `petChat` 与碎碎念 prompt 的「现在」段。
 

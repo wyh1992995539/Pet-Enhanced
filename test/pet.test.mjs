@@ -1823,8 +1823,8 @@ test('对话框：管线——独立回合 key=petChat、走私聊主人记忆�
 
   // 窗开着：客户端上报 open → 回复走 chat 事件
   await env.call('/chat/state', { method: 'POST', json: { open: true, hotkey: 'registered', hotkeyKey: 'Alt+P' } })
-  env.setThinkReply('嗯嗯，我在的\n[记] 主人喜欢深夜写代码')
-  const r = await env.call('/chat', { method: 'POST', json: { text: '在吗' } })
+  env.setThinkReply('嗯嗯，我在的\n[记] 主人养了一只橘猫')
+  const r = await env.call('/chat', { method: 'POST', json: { text: '我养了一只橘猫' } })
   assert.equal(r.status, 200)
   assert.equal(r.json.ok, true)
   assert.equal(r.json.viaWindow, true)
@@ -1845,8 +1845,11 @@ test('对话框：管线——独立回合 key=petChat、走私聊主人记忆�
   assert.ok(tc.prompt.includes('（你记得这些事…）'))
   // 记忆写：[记] 标记 → add，about 必须归到主人头上（否则私聊 recall 想不起）
   assert.equal(env.memAdds.length, 1)
+  assert.equal(env.memAdds[0].text, '我养了一只橘猫')
   assert.equal(env.memAdds[0].about, OWNER)
-  assert.equal(env.memAdds[0].source, 'pet')
+  assert.equal(env.memAdds[0].source, 'auto')
+  assert.equal(env.memAdds[0].chatId, 'private:' + OWNER)
+  assert.ok(env.memAdds[0].importance >= 0.6)
   assert.ok(env.memAdds[0].tags.includes('对话框'))
 
   // 历史双向落盘（服务端截断下发）
