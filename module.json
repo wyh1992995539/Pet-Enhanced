@@ -1,7 +1,7 @@
 {
   "id": "pet",
   "name": "桌宠增强版",
-  "version": "1.1.0-enhanced.16",
+  "version": "1.1.0-enhanced.17",
   "description": "支持随 DSH 启停、文字聊天和全局热键语音对讲。右键「回小屋」进入本机三维小屋，可安排活动、切换日夜，与桌宠共用对话和记忆。",
   "category": "desktop",
   "tags": [

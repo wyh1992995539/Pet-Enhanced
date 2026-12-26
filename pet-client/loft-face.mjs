@@ -1,6 +1,20 @@
 // 面部是贴合头部曲率的表情纹理。以眼球方向和脸颊纬度定位五官，转身时自然缩短。
 import { T, TAU, clamp, grid, mesh, mat, canvasTexture, ball } from './loft-forms.mjs'
 
+// 眼睑闭合用实际秒数，与动作片段的长度分开。循环动作首尾保持睁眼。
+const blinks=[3.03,8.46,12.71,13.06,18.57,23.16,29.4,33.84]
+export function eyelids(time,cycle=0){
+  const at=cycle?time%cycle:time%37.6
+  let d=Infinity
+  if(cycle){
+    if(cycle<2.5)return 1
+    d=at-.687*cycle
+  }else{
+    for(const t of blinks)if(at>=t-.068&&at<t+.147){d=at-t;break}
+  }
+  return d<-.068||d>=.147?1:d<-.035||d>=.104?.74:d<0||d>=.064?.36:0
+}
+
 function ellipse(ctx,x,y,a,b,fill) {
   ctx.beginPath(); ctx.ellipse(x,y,a,b,0,0,TAU)
   ctx.fillStyle=fill;ctx.fill()
@@ -35,11 +49,15 @@ function eye(ctx,lid,smile,look) {
     ctx.restore()
     return
   }
+  // 上眼睑下移，虹膜在眼皮后保持原来的半径。
+  const offset=8*(1-lid)
+  ctx.translate(0,offset)
   ctx.scale(.925,lid*.981)
   const opening='M-23 -5 C-21 -29 20 -29 25 -8 C31 14 17 25 -4 24 C-20 22 -26 8 -23 -5Z'
   path(ctx,opening,gradient(ctx,-23,24,[[0,'#cfb2ad'],[.29,'#f5dad6'],[.78,'#fffaf0'],[1,'#fff2e6']]))
   ctx.save();ctx.clip(new Path2D(opening))
-  ctx.translate(look,1)
+  ctx.scale(1,1/lid)
+  ctx.translate(look,1-offset/.981)
   ellipse(ctx,-1,-1,22,25,'#242038')
   ellipse(ctx,-1,-1,20.5,23,gradient(ctx,-23,23,[[0,'#100f2e'],[.36,'#172043'],[.60,'#2f4e80'],[.8,'#518db6'],[1,'#8fe0f7']]))
   path(ctx,'M-20 3 Q-7 25 18 2 Q16 19 -2 21 Q-17 21 -20 3','#86d4f279')
@@ -65,7 +83,7 @@ function eye(ctx,lid,smile,look) {
   path(ctx,'M-19 -24 Q-1 -35 15 -29',null,'#c7827688',1.6)
   ctx.restore()
 }
-function portrait(ctx,w,h,lid,mouth,smile,look) {
+function portrait(ctx,w,h,lid=1,mouth=0,smile=false,look=0) {
   ctx.save()
   ctx.clearRect(0,0,w,h)
   ctx.translate(w/2,h/2);ctx.scale(w/640,h/320)
@@ -86,7 +104,10 @@ function portrait(ctx,w,h,lid,mouth,smile,look) {
   }
   blush(ctx,0,72,8,5,.15)
   path(ctx,'M-2 70 Q0 69 2 70',null,'#fff0d7',1.2)
-  if(mouth>0){
+  if(mouth===3){
+    ellipse(ctx,0,91,4.33,5.37,'#8a3e49')
+    ellipse(ctx,0,93.43,2.95,1.98,'#ff9d91')
+  }else if(mouth>0){
     ctx.save();ctx.translate(0,88.1);ctx.scale(mouth===2?1.15:.71,mouth===2?1.22:.65)
     path(ctx,'M-12 -3 Q0 1 12 -3 C11 14 -10 14 -12 -3Z','#933c4b','#793840',1.5)
     path(ctx,'M-8 5 Q0 1 8 5 Q1 13 -8 5','#ff9a91')

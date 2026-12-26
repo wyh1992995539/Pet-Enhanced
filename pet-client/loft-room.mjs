@@ -5,6 +5,7 @@ import { architecture, viewOutside } from './loft-architecture.mjs'
 import { makeLounge } from './loft-lounge.mjs'
 import { makeLiving } from './loft-living.mjs'
 import { makeBedroom } from './loft-bedroom.mjs'
+import { setTable } from './loft-tableware.mjs'
 
 export function createRoom(scene,renderer) {
   const f=finishes(),daylight=viewOutside(scene)
@@ -15,6 +16,7 @@ export function createRoom(scene,renderer) {
   const {couch,table}=makeLounge(living,f)
   const puzzle=table.getObjectByName('魔方'),under=table.getObjectByName('魔方投影')
   const {kitchenSet,dine,work,tick,light:lamps}=makeLiving(living,f,levels[0].walls[3],levels[0].walls[0])
+  const plates=setTable(living)
   const hits=new Map([['sofa',couch],['cube',table],['stairs',stair],['kitchen',kitchenSet],['dine',dine],['desk',work]])
   const bedroom=makeBedroom(upper,f,levels[1].walls[0])
   hits.set('sleep',bedroom.bed);hits.set('bedphone',bedroom.cover);hits.set('wardrobe',bedroom.closet)
@@ -53,6 +55,8 @@ export function createRoom(scene,renderer) {
   light(false)
   function shadow(x,y,z,pose='stand') {
     puzzle.visible=under.visible=pose!=='cube'
+    plates.cup.visible=pose!=='drink'
+    plates.dinner.visible=pose!=='dine'
     shade.position.set(x,y,z)
     shade.scale.set(pose==='sleep'?2.05:1.08,pose==='sleep'?2.93:1.22,1)
   }
@@ -68,7 +72,7 @@ export function createRoom(scene,renderer) {
     bedroom.silver.dispose();sheen.dispose()
     release(scene)
   }
-  return {levels,light,shadow,frame,hits,puzzle,tick,dispose,lift:bedroom.lift,get night(){return night},get floor(){return level}}
+  return {levels,light,shadow,frame,hits,puzzle,plates,tick,dispose,lift:bedroom.lift,get night(){return night},get floor(){return level}}
 }
 
 function woodReflection(parent){

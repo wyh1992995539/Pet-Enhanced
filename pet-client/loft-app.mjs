@@ -211,7 +211,8 @@ function pointers(stage,ui){
     }else if(!moved&&button===0&&hit){
       if(hit.id==='pet')ui.chat.open()
       else if(hit.id==='floor'){
-        if(life.go(...hit.point))stage.markAt(...hit.point)
+        const destination=life.go(...hit.point)
+        if(destination)stage.markAt(...destination)
       }else ui.order(hit.id)
     }
     cancel()

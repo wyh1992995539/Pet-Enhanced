@@ -1,4 +1,4 @@
-import { H,stairs,activity,puzzleSpot,reachSpot } from './loft-layout.mjs'
+import { H,stairs,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
 import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
 
@@ -9,7 +9,8 @@ const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a))
 const angle=(a,b,t)=>a+delta(a,b)*t
 const ground=floor=>(floor-1)*H
 const sameSeat=(a,b)=>a.base&&a.spot===b.spot
-const holding=new Set(['drink','dine','desk','bedphone','cube','kitchen','wardrobe','balcony'])
+const holding=new Set(['desk','bedphone','kitchen','wardrobe','balcony'])
+const placed=new Set(['drink','dine','cube'])
 function intent(key){
   const a=activity(key)
   return a?{...a,key}:null
@@ -58,9 +59,9 @@ export class Life {
   get goal(){return this.pending?.key||this.motion?.target?.key||this.key}
   get phase(){return this.motion?.kind||'rest'}
   get stairs(){return this.phase==='stairs'}
-  get canDrag(){return !this.stairs&&!['enter','leave','collect'].includes(this.phase)}
+  get canDrag(){return !this.stairs&&!['enter','leave','collect','serve'].includes(this.phase)}
   settle(a) {
-    const pickup=a.key==='cube'&&['enter','handoff'].includes(this.phase)
+    const pickup=placed.has(a.key)&&['enter','handoff'].includes(this.phase)
     if(a.key==='dine')this.lastMeal=this.elapsed
     if(a.key!=='stand'&&this.recent.at(-1)!==a.key){
       this.recent.push(a.key)
@@ -88,7 +89,7 @@ export class Life {
   go(x,z){
     const floor=this.stairs?this.motion.to:this.floor
     const p=walkable(floor,x,z)
-    return !!p&&this.request(loose(floor,p))
+    return p&&this.request(loose(floor,p))?p:false
   }
   issue(key,human=true){
     if(key==='wave'){this.greet();return true}
@@ -114,8 +115,8 @@ export class Life {
       this.current=loose(this.floor,this.pos,this.yaw)
       this.motion=null
     }
-    if(this.key==='cube'){
-      if(a.key!=='cube')this.transfer(false,a)
+    if(placed.has(this.key)){
+      if(a.key!==this.key)this.transfer(false,a)
     }else if((this.key==='bedphone'&&a.key==='sleep')||(this.key==='sleep'&&a.key==='bedphone')){
       this.transition(intent('sleep'),a.key==='sleep',a)
       this.motion.sharedBed=true;this.motion.duration=3.218
@@ -131,16 +132,37 @@ export class Life {
   }
   transfer(take,target){
     this.fresh=false
-    this.motion={kind:'collect',take,target,age:0,freeze:this.age,duration:2.28,carry:take?0:1,grasp:take?0:1}
+    const meal=this.key==='dine'
+    // 手里的杯子或筷子先离开嘴边，再开始往回放。
+    const delay=take||this.key==='cube'?0:.431
+    this.motion={kind:meal?'serve':'collect',take,target,age:0,freeze:this.age,duration:meal?1.137:2.28,
+      delay,carry:take?0:1,grasp:take?0:1,taste:take?0:1}
   }
   collect(m,dt){
-    // 正放取回，倒放归位。只有双手已经抵达桌面才把魔方移出原位。
-    const t=clamp((m.age+=dt)/m.duration),p=m.take?t:1-t
+    // 正放取回，倒放归位。只有双手已经抵达桌面才提起物品。
+    m.age+=dt
+    const t=clamp((m.age-m.delay)/m.duration),p=m.take?t:1-t
+    m.taste=m.delay?smooth(1-m.age/m.delay):0
+    this.age=m.take?0:m.freeze
+    if(m.kind==='serve'){
+      m.grasp=smooth((p-.021)/.435)
+      m.carry=smooth((p-.473)/.504)
+      if(t<1)return
+      const next=this.pending||(!m.take?m.target:null)
+      this.pending=null
+      if(m.take){
+        this.settle(this.current)
+        if(next)this.request(next,false)
+      }else if(next.key==='dine')this.transfer(true,this.current)
+      else this.transition(this.current,false,next)
+      return
+    }
+    const reach=this.key==='drink'?teaReach:reachSpot
     const down=smooth((p-.035)/.246),up=smooth((p-.683)/.269)
     const across=down-up
     const a=this.current
-    this.x=mix(a.spot[0],reachSpot[0],across)
-    this.z=mix(a.spot[1],reachSpot[1],across)
+    this.x=mix(a.spot[0],reach[0],across)
+    this.z=mix(a.spot[1],reach[1],across)
     this.sit=1-smooth(down*1.47)+smooth((up-.32)/.68)
     m.air=across>=1?0:Math.sin(across*Math.PI)
     m.anticipation=.32*Math.sin(Math.PI*clamp((p-.237)/.103))**2+
@@ -148,7 +170,6 @@ export class Life {
     this.y=a.base*(1-across)+m.air*(p<.46?.143:.196)
     m.carry=smooth((p-.472)/.157)
     m.grasp=smooth((p-.283)/.181)
-    this.age=m.take?0:m.freeze
     if(t<1)return
     const next=this.pending||(!m.take?m.target:null)
     this.pending=null
@@ -243,7 +264,7 @@ export class Life {
         if(!action){this.next=this.elapsed+50;return}
         this.issue(action,false)
       }
-    }else if(m.kind==='collect')this.collect(m,dt)
+    }else if(m.kind==='collect'||m.kind==='serve')this.collect(m,dt)
     else if(m.kind==='release'){
       if((m.age+=dt)>=m.duration){
         const goal=this.pending||m.target
@@ -283,7 +304,8 @@ export class Life {
     for(let left=seconds;left>0;left-=1/30)this.advance(Math.min(left,1/30))
   }
   get pose(){
-    if(this.phase==='collect'||this.phase==='handoff'||this.phase==='release'||((this.phase==='leave'||this.motion?.sharedBed)&&this.motion.age<.36))return this.key
+    if(['collect','serve','handoff','release'].includes(this.phase))return this.key
+    if(((this.phase==='leave'&&this.key!=='dine')||this.motion?.sharedBed)&&this.motion.age<.36)return this.key
     if(this.motion)return this.walk>.05?'walk':'stand'
     return this.key
   }
@@ -291,14 +313,22 @@ export class Life {
     const m=this.motion
     const putAway=this.phase==='leave'||this.phase==='handoff'||this.phase==='release'||m?.sharedBed
     const weight=this.fresh?smooth(this.age/.49):1
-    let puzzle
+    let puzzle,tea,meal
     if(m?.kind==='collect'){
       const c=Math.cos(this.yaw),s=Math.sin(this.yaw)
-      const x=(puzzleSpot.x-this.x)/PET_SCALE,z=(puzzleSpot.z-this.z)/PET_SCALE
-      puzzle={x:x*c-z*s,y:(puzzleSpot.y-this.y)/PET_SCALE,z:x*s+z*c,yaw:puzzleSpot.angle-this.yaw,
-        size:puzzleSpot.size/PET_SCALE,carry:m.carry,grasp:m.grasp,clear:smooth((this.y-.04)/.159)}
+      const pt=this.key==='drink'?teaSpot:puzzleSpot
+      const x=(pt.x-this.x)/PET_SCALE,z=(pt.z-this.z)/PET_SCALE
+      const item={x:x*c-z*s,y:(pt.y-this.y)/PET_SCALE,z:x*s+z*c,yaw:pt.angle-this.yaw,
+        carry:m.carry,grasp:m.grasp,clear:smooth((this.y-.04)/.159)}
+      if(this.key==='drink')tea={...item,taste:m.taste}
+      else puzzle={...item,size:puzzleSpot.size/PET_SCALE}
     }
-    return {step:this.stride,walk:this.walk,nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,
+    if(m?.kind==='serve'){
+      const local=([x,y,z])=>[(x-this.x)/PET_SCALE,(y-this.y)/PET_SCALE,(z-this.z)/PET_SCALE]
+      meal={bowl:local(mealSpot.bowl),sticks:local(mealSpot.sticks),rotation:mealSpot.rotation,
+        carry:m.carry,grasp:m.grasp,taste:m.taste}
+    }
+    return {step:this.stride,walk:this.walk,nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,tea,meal,
       hold:weight*(putAway?smooth(1-m.age/.36):1),air:m?.air??0,
       brace:m?.shuffle??0,push:m?.push??0,rock:m?.rock??0,crouch:m?.anticipation??0,
       climb:this.motion?.stepping??0,ascending:this.motion?.to===2,

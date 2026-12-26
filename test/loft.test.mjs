@@ -5,7 +5,8 @@ import { H,activity,known,stairs,puzzleSpot,reachSpot } from '../pet-client/loft
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
 import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime } from '../pet-client/loft-stride.mjs'
-import { commandIn } from '../pet-client/loft-dialog.mjs'
+import { commandIn,speechBeats,speechAt } from '../pet-client/loft-dialog.mjs'
+import { eyelids } from '../pet-client/loft-face.mjs'
 import loft from '../pet-client/loft-state.cjs'
 
 const names=Object.keys(known)
@@ -55,6 +56,38 @@ test('楼层内两两寻路都可直达下一拐点，长距离路径留出桌�
     }
   }
   assert.equal(route(1,[1,1],[3,1.45]),null)
+})
+test('点击和拖到书桌后方都改用最近可达位置，此后能上楼和回到沙发',()=>{
+  const corner=[4.93,-3.04],f=1
+  assert.equal(direct(f,corner,corner),true,'角落的实际几何是空的')
+  assert.equal(openFloor(f,...corner),false,'但与楼梯不连通')
+  const point=walkable(f,...corner)
+  assert.ok(openFloor(f,...point))
+  assert.ok(Math.hypot(point[0]-corner[0],point[1]-corner[1])<1)
+  const l=new Life({auto:false})
+  assert.deepEqual(l.go(...corner),point)
+  finish(l);assert.deepEqual(l.pos,point)
+  assert.ok(l.drop(...corner));assert.deepEqual(l.pos,point)
+  for(const target of ['sleep','sofa']){
+    assert.ok(l.issue(target));finish(l);assert.equal(l.key,target)
+  }
+})
+test('擦过楼梯底部圆角的短弦不能直走，任意一段转弯均可随时改道',()=>{
+  const a=[-4.521,-2.603],b=[-3.699,-2.055]
+  assert.equal(direct(1,a,b),false)
+  assert.equal(direct(1,b,a),false)
+  const path=route(1,a,b)
+  assert.ok(path?.length>1)
+  let start=a
+  for(const end of path){
+    assert.ok(direct(1,start,end)&&direct(1,end,start))
+    for(let i=0;i<=200;i++){
+      const p=start.map((x,k)=>x+(end[k]-x)*i/200)
+      assert.ok(openFloor(1,...p))
+      assert.ok(route(1,p,activity('sofa').anchor))
+    }
+    start=end
+  }
 })
 test('实时时序下先离座、绕路、沿楼梯逐阶升高、上床、盖被，反程回一楼',()=>{
   const l=new Life({initial:'dine',auto:false})
@@ -110,6 +143,35 @@ test('对话只触发明确的动作短句，叙述和否定不能触发',()=>{
   for(const phrase of ['不要去睡觉','昨天你吃饭了吗','我准备去吃饭','一起喝茶这件事你还记得吗','睡觉之前陪我聊聊','去下楼关电脑','打开网站'])assert.equal(commandIn(phrase),'')
 })
 
+test('各段动作的眼睑闭合时间相同，长循环没有半闭眼停顿',()=>{
+  for(const seconds of [3,4.25,4.5,5.1,6.061]){
+    const levels=new Set()
+    let frames=0
+    for(let ms=0;ms<seconds*1000;ms++){
+      const lid=eyelids(ms/1000,seconds)
+      levels.add(lid)
+      if(lid<1)frames++
+    }
+    assert.deepEqual([...levels],[1,.74,.36,0])
+    assert.ok(frames>=214&&frames<=216)
+    assert.equal(eyelids(seconds,seconds),1)
+  }
+  assert.equal(eyelids(2.999),.36)
+  assert.equal(eyelids(3.057),0)
+  assert.equal(eyelids(3.191),1)
+})
+test('回复按字开口、标点停顿，动画只保留短时数字节拍',()=>{
+  const p=speechBeats('哦，小屋。早安！')
+  assert.equal(p.beats.length,5)
+  assert.ok(p.beats.flat().every(Number.isFinite))
+  assert.equal(speechAt(p,.103).mouth,3)
+  assert.equal(speechAt(p,.261).mouth,0)
+  assert.equal(speechAt(p,p.duration).mouth,0)
+  assert.ok(p.beats[3][0]-p.beats[2][0]>.36)
+  assert.equal(speechAt(p,-1).nod,0)
+  const long=speechBeats('今天想做点心吗？'.repeat(128))
+  assert.ok(long.duration<=7&&long.beats.length<=42)
+})
 test('步幅与脚底定位相符，两侧支撑相的前后漂移及离地误差小于 1 毫米',()=>{
   for(const s of [-1,1])for(let i=0;i<=100;i++){
     const t=i/100,phase=Math.PI*(t+(s===1?0:1))
@@ -138,6 +200,50 @@ test('正反方向在同一条楼梯轨迹，逐级触及踏面中心',()=>{
   for(let i=1;i<=stairs.count;i++)assert.ok(touched.has(i),'楼梯第 '+i+' 级')
 })
 
+test('茶杯和碗筷在拿稳后才离桌，换活动先松口再将原物放回',()=>{
+  const l=new Life({initial:'sofa',auto:false})
+  for(const [key,item,part] of [['drink','tea','collect'],['dine','meal','serve']]){
+    l.issue(key)
+    for(const take of [true,false]){
+      if(!take){
+        l.tick(key==='drink'?2.5:1.8)
+        l.issue('sofa')
+        l.tick(.21)
+        const first=l.options()[item]
+        assert.ok(first.taste>.45&&first.taste<.55)
+        assert.equal(first.carry,1)
+      }
+      let grabbed=false,across=false,rested=false
+      for(let n=0;n<1900&&l.motion;n++){
+        if(l.phase===part&&l.key===key){
+          const a=l.options()[item]
+          assert.equal(l.canDrag,false);assert.equal(l.motion.take,take)
+          if(a.carry>0)assert.equal(a.grasp,1)
+          if(a.carry===0&&a.grasp===1)grabbed=true
+          if(a.carry===0&&a.grasp<.02)rested=true
+          if(a.carry===1)across=true
+        }
+        l.tick(1/60)
+      }
+      assert.ok(grabbed&&across&&rested)
+      assert.equal(l.key,take?key:'sofa')
+    }
+  }
+})
+test('取餐和归还时连续插入安排，最后一条优先，回到餐桌后可再次使用餐具',()=>{
+  const l=new Life({initial:'dine',auto:false})
+  l.issue('drink');l.tick(.853)
+  assert.equal(l.phase,'serve')
+  l.issue('sofa');l.issue('dine')
+  finish(l)
+  assert.equal(l.key,'dine')
+  l.issue('sleep');l.tick(.74);l.issue('drink')
+  finish(l)
+  assert.equal(l.key,'drink')
+  l.issue('cube');l.tick(1.27);l.issue('desk');l.issue('dine')
+  finish(l)
+  assert.equal(l.key,'dine');assert.equal(l.pending,null)
+})
 test('双手从茶几取放魔方，在两次落座间只交接一次物件',()=>{
   const l=new Life({initial:'sofa',auto:false})
   for(const key of ['cube','sofa']){

@@ -212,7 +212,7 @@ function diningArea(level,f) {
         leaf.rotation.y=(i-2)*.391;leaf.rotation.x=.32
       }
     }
-    for(let j=0;j<2;j++)bar(table,darkWood,[x+.221+j*.028,.843,zs(s)-.173],[x+.224+j*.028,.846,zs(s)+.152],.006)
+    if(s===1)for(let j=0;j<2;j++)bar(table,darkWood,[x+.221+j*.028,.843,zs(s)-.173],[x+.224+j*.028,.846,zs(s)+.152],.006)
   }
   function zs(s){return s*.269}
   const fruit=bowl(table,-.01,.832,.045,.158,0x7295a6)

@@ -18,6 +18,33 @@ export function commandIn(text){
   return actions.find(([,pattern])=>pattern.test(cmd))?.[0]||''
 }
 
+// 仅把短句转为数字节拍。按字和停顿控制嘴型，不在渲染状态保存原文。
+export function speechBeats(text){
+  const beats=[]
+  let duration=0
+  for(const ch of String(text).trim()){
+    if(duration>6.74)break
+    if(/[，,：:；;、。…？！!?\s.]/u.test(ch)){
+      duration+=/[。…？！!?\n.]/u.test(ch)?.245:.128
+      continue
+    }
+    const round=/[哦喔唔我么说多好不无去屋鱼喝ouü]/iu.test(ch)
+    const span=(round?.201:.166)+.016*(beats.length%3)
+    beats.push([duration,span,round?3:beats.length%3===1?1:2])
+    duration+=span
+  }
+  return {duration:Math.min(7,duration+.085),beats}
+}
+export function speechAt(phrase,time){
+  if(!phrase)return
+  const item=phrase.beats.find(([start,span])=>time>=start&&time<start+span)
+  if(!item)return {mouth:0,nod:0}
+  const [start,span,shape]=item
+  const t=(time-start)/span
+  const nod=Math.sin(Math.PI*t)**2
+  return {mouth:t<.11||t>.81?0:t<.27||t>.65?1:shape,nod}
+}
+
 const reasons={
   thinking:'她还在想上一句，请稍等。',focus:'桌宠正在专注，关闭专注模式后可以聊天。',
   'pet-offline':'桌宠不在线。','plugin-off':'桌宠插件已关闭。',disabled:'请先在桌宠面板打开对话框。',
@@ -45,16 +72,21 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
     if(seen.size>360)seen.delete(seen.values().next().value)
     return true
   }
+  function speak(text){
+    const phrase=speechBeats(text)
+    stage.state.phrase=phrase
+    stage.state.talk=phrase.duration
+  }
   function showSpeech(text,ms=6500){
     speech.textContent=text.length>90?text.slice(0,88)+'…':text
     speech.hidden=false
     clearTimeout(hide);hide=setTimeout(()=>{speech.hidden=true},ms)
-    stage.state.talk=Math.min(7,1+text.length*.146)
+    speak(text)
   }
   function receive(message){
     if(!message?.text||!add('pet',message.text,message.messageId))return
-    stage.state.talk=Math.min(7,1+message.text.length*.146)
     if(panel.hidden){badge.hidden=false;showSpeech(message.text)}
+    else speak(message.text)
   }
   async function history(){
     if(loading||loaded)return
@@ -154,7 +186,7 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
   form.addEventListener('submit',submitText)
   function dismiss(){
     close();input.value='';badge.hidden=speech.hidden=true;clearTimeout(hide)
-    stage.state.talk=0
+    stage.state.talk=0;stage.state.phrase=null
   }
   function disable(){
     revision++;dismiss();loaded=loading=busy=false;beginActivity=null;submit.disabled=false

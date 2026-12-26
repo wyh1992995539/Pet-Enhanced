@@ -4,13 +4,16 @@ import { createRoom } from './loft-room.mjs'
 import { createLightPass } from './loft-light.mjs'
 import { createCamera } from './loft-camera.mjs'
 import { Life } from './loft-life.mjs'
-import { H, activity, stairs } from './loft-layout.mjs'
+import { speechAt } from './loft-dialog.mjs'
+import { H, activity, stairs, teaSpot, puzzleSpot } from './loft-layout.mjs'
 import { walkable } from './loft-path.mjs'
 
 // 低面数的交互体按实际高度参与深度比较。沙发前的地板、桌板与桌角处的点击分别处理。
 const boxes=[null,[
   ['sofa',-.93,.615,.54,2.845,1.094,1.074,.16],
-  ['cube',-.326,.29,1.955,1.487,.603,.875],
+  ['cube',-.326,.232,1.955,1.487,.464,.875],
+  ['cube',puzzleSpot.x,puzzleSpot.y,puzzleSpot.z,.184,.184,.184,puzzleSpot.angle],
+  ['drink',teaSpot.x,teaSpot.y,teaSpot.z,.197,.151,.16,teaSpot.angle],
   ['dine',3.128,.392,1.448,1.944,.791,1.192],
   ['dine',2.65,.575,.51,.625,1.15,.56],
   ['dine',3.78,.575,2.43,.631,1.15,.558,-.16],
@@ -55,6 +58,7 @@ function picker(camera,life,pet) {
       if(Math.abs(target.x)<5.69&&Math.abs(target.z)<3.84)choose('floor',ray.origin.distanceTo(target),[target.x,target.z])
     }
     for(const item of areas[life.floor]){
+      if(item.id==='drink'&&life.pose==='drink'&&!skipPet)continue
       const r=ray.clone().applyMatrix4(item.inverse)
       if(r.intersectBox(item.box,test))choose(item.id,r.origin.distanceTo(test),activity(item.id).anchor)
     }
@@ -90,7 +94,7 @@ export function createStage(canvas,initial={}){
   const ring=mesh(mark,new T.RingGeometry(.219,.239,54),mat(0xfff5cf,{basic:true,transparent:true,opacity:.9,side:T.DoubleSide}))
   ring.rotation.x=-Math.PI/2;ring.castShadow=false
   mark.visible=false
-  const state={talk:0,chat:false,drag:null,gaze:0,pitch:0,mark:0,quality:initial.quality!==false}
+  const state={talk:0,phrase:null,chat:false,drag:null,gaze:0,pitch:0,mark:0,quality:initial.quality!==false}
   let fx,clock=-1,lastLook=0,lastPitch=0,elapsed=0,lastTurn=0
   function resize(){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -172,7 +176,9 @@ export function createStage(canvas,initial={}){
     lastLook=mix(lastLook,lookEnabled?state.gaze:0,1-Math.exp(-dt*6.65))
     lastPitch=mix(lastPitch,lookEnabled?state.pitch:0,1-Math.exp(-dt*6.65))
     state.talk=Math.max(0,state.talk-dt)
-    const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:Math.round(lastLook*9),talk:state.talk>0}
+    if(!state.talk)state.phrase=null
+    const speech=state.phrase?speechAt(state.phrase,state.phrase.duration-state.talk):undefined
+    const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:Math.round(lastLook*9),talk:state.talk>0,speech}
     pet.pose(action,drag?elapsed:age,extra)
     if(drag)pet.root.position.copy(drag.pt)
     else pet.root.position.set(x,y,z)
