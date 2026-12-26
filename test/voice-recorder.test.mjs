@@ -17,12 +17,34 @@ function mic() {
   return { track, getTracks: () => [track], getAudioTracks: () => [track] }
 }
 
+function meter() {
+  const m = { value: 0, opened: 0, closed: 0, connections: [], disconnected: [] }
+  const node = () => ({
+    connect(to) { m.connections.push([this, to]) },
+    disconnect() { m.disconnected.push(this) },
+  })
+  m.source = node()
+  m.analyser = node()
+  m.analyser.getFloatTimeDomainData = samples => samples.fill(m.value)
+  m.AudioContext = class {
+    constructor() { m.opened++; this.state = m.resume ? 'suspended' : 'running' }
+    resume() { return m.resume }
+    createMediaStreamSource(stream) { m.stream = stream; return m.source }
+    createAnalyser() { return m.analyser }
+    async close() { m.closed++ }
+  }
+  return m
+}
+
 function recorder(t, options = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const win = new EventTarget()
   const events = [], requests = [], inputs = [], outputs = [], devices = []
   const ipcRenderer = {
-    send(channel, payload) { events.push([channel, payload]) },
+    send(channel, ...args) {
+      if (channel === 'voice:level') assert.equal(args.length, 1)
+      events.push([channel, args[0]])
+    },
     async invoke(channel, req) {
       assert.equal(channel, 'voice:request')
       requests.push(req)
@@ -69,6 +91,7 @@ function recorder(t, options = {}) {
   }
   script.runInNewContext({
     window: win, navigator: { mediaDevices }, Blob, MediaRecorder, OfflineAudioContext, Audio,
+    AudioContext: options.meter?.AudioContext,
     setTimeout, clearTimeout, setInterval, clearInterval,
     require(name) {
       if (name === 'electron') return { ipcRenderer }
@@ -81,6 +104,69 @@ function recorder(t, options = {}) {
   const posts = () => requests.filter(r => r.path === '/voice/talk')
   return { win, toggle, messages, requests, posts, inputs, devices, outputs, tick: ms => t.mock.timers.tick(ms) }
 }
+
+test('音量只复用已授权的录音流，每秒发送 12 到 20 个归一化数值，确认即停', async t => {
+  const pending = Promise.withResolvers()
+  const m = meter()
+  const c = recorder(t, { mic: pending.promise, meter: m })
+  await c.toggle()
+  c.tick(1000)
+  assert.equal(m.opened, 0)
+  assert.deepEqual(c.messages('level'), [])
+  const stream = mic()
+  pending.resolve(stream)
+  await flush()
+  assert.equal(c.inputs.length, 1)
+  assert.equal(m.stream, stream)
+  assert.deepEqual(m.connections, [[m.source, m.analyser]])
+  for (const value of [0, 0.01, -0.1, 1, NaN]) {
+    m.value = value
+    c.tick(200)
+    const level = c.messages('level').at(-1)
+    if (value === 0.01) assert.ok(level > 0 && level < 0.5)
+    else if (value === -0.1) assert.ok(level > 0.5 && level < 1)
+    else assert.equal(level, value === 1 ? 1 : 0)
+  }
+  const levels = c.messages('level')
+  assert.ok(levels.length >= 12 && levels.length <= 20)
+  assert.ok(levels.every(x => Number.isFinite(x) && x >= 0 && x <= 1))
+  await c.toggle()
+  c.tick(1000)
+  assert.equal(m.closed, 1)
+  assert.deepEqual(c.messages('level'), levels)
+  assert.equal(c.posts().length, 1)
+  c.outputs[0].onended()
+  assert.equal(m.closed, 1)
+})
+
+test('音频上下文恢复前取消，不连接分析器也不遗留采样任务', async t => {
+  const m = meter()
+  const pending = Promise.withResolvers()
+  m.resume = pending.promise
+  const c = recorder(t, { meter: m })
+  await c.toggle()
+  c.win.__voiceStop()
+  pending.resolve()
+  await flush()
+  c.tick(1000)
+  assert.equal(m.closed, 1)
+  assert.deepEqual(m.connections, [])
+  assert.deepEqual(c.messages('level'), [])
+})
+
+test('分析器读取失败只关闭音量显示，仍可录音和确认提交', async t => {
+  const m = meter()
+  m.analyser.getFloatTimeDomainData = () => { throw new Error('模拟分析器异常') }
+  const c = recorder(t, { meter: m })
+  await c.toggle()
+  c.tick(1000)
+  assert.equal(m.closed, 1)
+  assert.deepEqual(c.messages('level'), [])
+  assert.equal(c.devices[0].state, 'recording')
+  await c.toggle()
+  assert.equal(c.posts().length, 1)
+  c.outputs[0].onended()
+})
 
 test('确认后发送单声道 PCM16 WAV，保留低音量且仅向指定设备播放一次', async t => {
   const c = recorder(t, {
@@ -186,12 +272,18 @@ for (const [name, cancel] of [
   ['窗口卸载', c => c.win.dispatchEvent(new Event('pagehide'))],
 ]) {
   test('录音期间' + name + '释放麦克风且不提交', async t => {
-    const c = recorder(t)
+    const m = meter()
+    const c = recorder(t, { meter: m })
     await c.toggle()
+    c.tick(100)
     cancel(c)
+    const readings = c.messages('level').length
     c.win.__voiceStop()
     await flush()
     c.tick(90_000)
+    assert.equal(m.closed, 1)
+    assert.deepEqual(m.disconnected, [m.source, m.analyser])
+    assert.equal(c.messages('level').length, readings)
     assert.equal(c.inputs[0].stream.track.readyState, 'ended')
     assert.equal(c.devices[0].state, 'inactive')
     assert.equal(c.posts().length, 0)

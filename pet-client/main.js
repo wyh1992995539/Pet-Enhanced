@@ -244,6 +244,7 @@ async function refreshConfig() {
       }
       // 对话框配置（快捷键注册必须放进配置刷新路径，不能只在启动做一次——面板改键后要能跟上来）
       const c = cfg.chat || {}
+      const wasChatEnabled = chatCfg.enabled
       chatCfg = {
         enabled: c.enabled === true,
         hotkey: String(c.hotkey || '').trim(),
@@ -251,6 +252,8 @@ async function refreshConfig() {
         blurHide: c.blurHide !== false,
       }
       applyChatHotkey()
+      if (wasChatEnabled && !chatCfg.enabled && (chatOpen || cloudNote?.collapsed)) closeChatWin()
+      else if (wasChatEnabled !== chatCfg.enabled) refreshCloudSettings()
       updateVoiceConfig(cfg)
       if (changed || !win.__packPushed) { win.__packPushed = true; pushPackToRenderer() }
       // 干活状态：/config 也带当前档位（客户端重启/漏事件时靠它对一次，不弹提示、不再提醒）
@@ -265,11 +268,16 @@ async function refreshConfig() {
 const BUBBLE_TAG = { test: '碎碎念', whisper: '碎碎念' }
 async function showBubble(text, mood, modality, anim, playbackId, purpose, tagOverride, emotionProfile, big) {
   if (!win) return
-  const secs = purpose === 'voiceRecording' ? 12 : Math.min(30, Math.max(6.5, 4.5 + String(text).length * 0.11))
+  const secs = Math.min(30, Math.max(6.5, 4.5 + String(text).length * 0.11))
   // 标签：菜单「碎碎念」/ 定时碎碎念 / 干活结束各有各的标签，别都标成「主动来找你」
   const tag = tagOverride || BUBBLE_TAG[purpose] || ''
   const emo = emotionProfile && typeof emotionProfile === 'object' ? { valence: emotionProfile.valence ?? 0, arousal: emotionProfile.arousal ?? 0.4 } : null
-  const js = `window.__bubble && window.__bubble(${JSON.stringify(String(text || ''))}, ${JSON.stringify(String(mood || 'neutral'))}, ${secs}, ${JSON.stringify(String(anim || ''))}, ${JSON.stringify(String(playbackId || ''))}, ${JSON.stringify(tag)}, ${JSON.stringify(emo)}, ${big === true ? 'true' : 'false'}, ${JSON.stringify(String(purpose || ''))})`
+  // 文字集中在云朵窗，桌宠主窗继续播放原来的动作、向服务端返回播放回执。
+  const cloud = (purpose === 'whisper' || purpose === 'test' || chatWin || voiceTurn)
+    && showCloudNote(text, tag, secs, big)
+  const js = cloud
+    ? `window.__cloudAnimation && window.__cloudAnimation(${JSON.stringify([mood, anim, playbackId, purpose])})`
+    : `window.__bubble && window.__bubble(${JSON.stringify(String(text || ''))}, ${JSON.stringify(String(mood || 'neutral'))}, ${secs}, ${JSON.stringify(String(anim || ''))}, ${JSON.stringify(String(playbackId || ''))}, ${JSON.stringify(tag)}, ${JSON.stringify(emo)}, ${big === true ? 'true' : 'false'}, ${JSON.stringify(String(purpose || ''))})`
   try {
     const played = await win.webContents.executeJavaScript(js)
     // __bubble 返回实际起播的动画与回执号（没有可用素材时 anim 为空 → 不上报）
@@ -304,6 +312,7 @@ function applyWork(e) {
   if (e.notify !== false) notifyEnd(state === 'error' ? '出错了…' : '忙完啦', text)
 }
 function hideBubble() {
+  if (cloudNote && !chatOpen) closeChatWin()
   if (!win) return
   win.webContents.executeJavaScript('window.__hideBubble && window.__hideBubble()').catch(() => {})
 }
@@ -359,9 +368,8 @@ async function pollLoop() {
           await showBubble(e.text, e.mood, e.modality, e.anim, e.playbackId, e.purpose, '', e.emotionProfile)
         } else if (e.type === 'chat' && !firstBoot) {
           // 对话框回复（对话框开着时服务端走这条；messageId 与 POST 响应同源，chat.html 自己去重）
-          if (chatWin && !chatWin.isDestroyed()) {
-            chatWin.webContents.executeJavaScript(`window.__chatAppend && window.__chatAppend(${JSON.stringify(String(e.text || ''))}, ${JSON.stringify(String(e.messageId || ''))})`).catch(() => {})
-          }
+          if (chatOpen || cloudNote?.collapsed) sendChat('__chatAppend', String(e.text || ''), e.messageId)
+          else showCloudNote(e.text, '悄悄话', 9, false, e.messageId)
         } else if (e.type === 'chatClose' && !firstBoot) {
           closeChatWin() // 关键字关闭（服务端兜底闸下发）
         } else if (e.type === 'focus') {
@@ -496,6 +504,7 @@ function setWinPos(x, y, height = appliedHeight) {
     appliedHeight = height
   } catch { return false }
   lastMove = { x: x, y: y }
+  if (chatWin) positionChatWin()
   updateBubbleArea(x, width)
   return true
 }
@@ -2025,7 +2034,7 @@ const WHISPERS = ['在吗在吗？', '戳戳你～', '今天也要加油鸭！',
 /** 碎碎念：先请插件走自己的碎碎念流程（/whisper：会带碎碎念动画 + 现想一句）；
  *  插件不可达/没这接口时才退回「本地文案 + 本地气泡」。专注模式下插件会拒绝——那就安静。 */
 function whisper() {
-  const sayLocal = (text) => win?.webContents.executeJavaScript(`window.__whisper && window.__whisper(${JSON.stringify(text)})`).catch(() => {})
+  const sayLocal = text => showBubble(text, 'happy', 'text', '', '', 'whisper')
   const h = readHost()
   if (!h) return sayLocal(WHISPERS[Math.floor(Math.random() * WHISPERS.length)])
   fetch(`${h.baseUrl}${h.api}/whisper`, {
@@ -2149,72 +2158,248 @@ ipcMain.on('pet:menu', () => {
   menu.popup({ window: win })
 })
 
-// ---------- 对话框（petChat：主人找她聊的小窗；设计稿 docs/PET-CHAT-DESIGN.md） ----------
-// 独立 BrowserWindow（pet 主窗是点击穿透的，这个要可交互）：小尺寸、无边框，锚定人物旁、出屏钳制。
-// 发送链路：chat.html 输入框 → ipc 'pet:chat:send' → 关键字闸（命中直接关窗、不请求模型）→ POST /chat。
-// 回复两条路都会进来（messageId 去重）：POST 响应直接画；服务端 chat 事件经 pollLoop 转发。
+// ---------- 云朵窗：碎碎念、对讲和文字共享一个透明窗口，切换视图时保留输入和消息 ----------
 let chatWin = null
 let chatCfg = { enabled: false, hotkey: '', closeKeyword: '', blurHide: true }
-let hotkeyReg = ''            // 当前已注册的组合键（'' = 未注册）
+let hotkeyReg = ''
 let hotkeyState = 'unconfigured'
-let hotkeyWarnedAt = 0        // 占用提醒防抖：5 分钟内只气泡提醒一次
-const chatWinAlive = () => Boolean(chatWin && !chatWin.isDestroyed() && chatWin.isVisible())
+let hotkeyWarnedAt = 0
+let chatOpen = false
+let cloudNote = null
+let noteTimer = null
+let cloudVersion = 0
+let cloudReady = false
+let cloudFocus = false
+let cloudPending = []
+let cloudBounds = null
+let cloudPlacement = ''
+let cloudHistory = false
+const chatWinAlive = () => Boolean(chatOpen && chatWin && !chatWin.isDestroyed() && chatWin.isVisible())
+const cloudMode = () => voiceTurn ? 'voice' : chatOpen ? 'chat' : cloudNote ? 'bubble' : ''
+const fromCloud = e => chatWin && !chatWin.isDestroyed() && chatWin.webContents === e.sender
 function reportChatState() {
   apiPost('/chat/state', { open: chatWinAlive(), hotkey: hotkeyState, hotkeyKey: hotkeyReg || chatCfg.hotkey })
 }
-function positionChatWin() {
-  if (!chatWin || chatWin.isDestroyed() || !win || win.isDestroyed()) return
-  try {
-    const [pw, ph] = winSizeDip()
-    const [px, py] = win.getPosition()
-    const [cw, ch] = chatWin.getSize()
-    const area = screen.getDisplayNearestPoint({ x: px + pw / 2, y: py + ph / 2 }).workArea
-    // 锚定人物旁（左侧），出屏钳制（复用主窗的工作区口径）
-    const x = Math.round(Math.min(Math.max(px - cw - 8, area.x), area.x + area.width - cw))
-    const y = Math.round(Math.min(Math.max(py + Math.round(ph * 0.15), area.y), area.y + area.height - ch))
-    chatWin.setPosition(x, y)
-  } catch {}
+
+// 使用 DIP，按角色位置选择显示器。上方空间不够时移到侧面或下方，不挪动角色。
+function cloudLayout(mode) {
+  const [pw, ph] = winSizeDip()
+  const [px, py] = win.getPosition()
+  const mid = Math.round(px + pw / 2)
+  const head = Math.round(py + ph - (REST_H - 8) * curScale)
+  const area = screen.getDisplayNearestPoint({ x: mid, y: Math.round((head + py + ph) / 2) }).workArea
+  const margin = 5
+  const minX = area.x + margin, maxX = area.x + area.width - margin
+  const minY = area.y + margin, maxY = area.y + area.height - margin
+  const { left, right } = visibleSpan(pw)
+  const [w, h] = mode === 'chat' ? [468, 324] : mode === 'voice' ? [338, 198]
+    : [320, 186 + Math.min(96, Math.max(0, Math.ceil((cloudNote?.text.length || 0) / 13) - 2) * 24)]
+  const width = Math.min(w, maxX - minX)
+  const height = Math.min(h, maxY - minY)
+  let x = mid - width / 2, y = head - height
+  let above = true
+  if (y < minY) {
+    above = false
+    const leftX = px + left - width - 6
+    const rightX = px + right + 6
+    if (leftX >= minX || rightX + width <= maxX) {
+      x = leftX >= minX ? leftX : rightX
+      y = head + (py + ph - head - height) / 2
+    } else y = py + ph
+  }
+  x = Math.round(Math.max(minX, Math.min(maxX - width, x)))
+  y = Math.round(Math.max(minY, Math.min(maxY - height, y)))
+  return { bounds: { x, y, width, height }, above, anchor: Math.max(0.14, Math.min(0.86, (mid - x) / width)) }
 }
-function closeChatWin() {
+
+function positionChatWin() {
+  if (!chatWin || chatWin.isDestroyed() || !win || win.isDestroyed() || !cloudMode()) return
+  const { bounds, above, anchor } = cloudLayout(cloudMode())
+  const last = cloudBounds
+  if (!last || Object.keys(bounds).some(k => last[k] !== bounds[k])) {
+    // 150% 缩放时避免用向外取整的回读宽高反复扩窗。
+    const [w, h] = chatWin.getSize()
+    const resize = Math.abs(w - bounds.width) > 1 || Math.abs(h - bounds.height) > 1
+    if (resize) chatWin.setResizable(true)
+    try { chatWin.setBounds(bounds) } finally { if (resize) chatWin.setResizable(false) }
+    cloudBounds = bounds
+  }
+  const key = above + ':' + anchor.toFixed(3)
+  if (cloudReady && key !== cloudPlacement) {
+    cloudPlacement = key
+    chatWin.webContents.send('pet:cloud:place', above, anchor)
+  }
+}
+
+function clearNote() {
+  clearTimeout(noteTimer)
+  noteTimer = null
+  cloudNote = null
+}
+function releaseCloud() {
+  const w = chatWin
+  chatWin = null
+  chatOpen = cloudReady = cloudFocus = cloudHistory = false
+  cloudBounds = null
+  cloudPlacement = ''
+  cloudPending = []
+  clearNote()
+  if (w && !w.isDestroyed()) w.destroy()
+  reportChatState()
+  applyTrayMenu()
+}
+function sendChat(fn, ...args) {
   if (!chatWin || chatWin.isDestroyed()) return
-  try { chatWin.close() } catch {}
+  if (cloudReady) chatWin.webContents.send('pet:cloud:message', fn, ...args)
+  else cloudPending.push([fn, ...args])
 }
 function pushChatHistory() {
-  if (!chatWin || chatWin.isDestroyed()) return
-  apiGet('/chat/history', { limit: 50 }).then((d) => { // 服务端截断后下发最近 N 条
-    if (d && d.ok && chatWin && !chatWin.isDestroyed()) {
-      chatWin.webContents.executeJavaScript(`window.__chatSetHistory && window.__chatSetHistory(${JSON.stringify(d.items || [])})`).catch(() => {})
+  if (cloudHistory || !chatWin) return
+  cloudHistory = true
+  const current = chatWin
+  apiGet('/chat/history', { limit: 50 }).then(d => {
+    if (chatWin !== current) return
+    if (d?.ok) sendChat('__chatSetHistory', d.items || [])
+    else cloudHistory = false
+  })
+}
+
+function paintCloud() {
+  if (!cloudReady || !chatWin || chatWin.isDestroyed()) return
+  positionChatWin()
+  chatWin.webContents.send('pet:cloud:view', {
+    mode: cloudMode(), version: ++cloudVersion, note: cloudNote, canChat: chatCfg.enabled,
+    voice: voiceLocalEnabled && voiceTalkCfg.enabled, key: voiceTalkReg,
+    state: voiceTurn?.state, since: voiceTurn?.since, focus: cloudFocus && !voiceTurn,
+  })
+  for (const args of cloudPending) chatWin.webContents.send('pet:cloud:message', ...args)
+  cloudPending = []
+}
+function showCloud() {
+  const mode = cloudMode()
+  if (!mode) { if (chatWin) releaseCloud(); return false }
+  if (!win || win.isDestroyed()) return false
+  if (chatWin && !chatWin.isDestroyed()) { paintCloud(); return true }
+  // 桌宠未创建完时保留原有气泡作为兜底。打开对讲不会给这个显示窗麦克风权限。
+  let bounds
+  try { bounds = cloudLayout(mode).bounds } catch { return false }
+  const w = chatWin = new BrowserWindow({
+    ...bounds, frame: false, transparent: true, hasShadow: false, resizable: false,
+    alwaysOnTop: true, skipTaskbar: true, show: false, backgroundColor: '#00000000',
+    webPreferences: { nodeIntegration: true, contextIsolation: false, spellcheck: false, backgroundThrottling: false },
+  })
+  cloudBounds = bounds
+  w.setAlwaysOnTop(true, 'screen-saver')
+  w.setIgnoreMouseEvents(true, { forward: true })
+  w.once('ready-to-show', () => {
+    if (w !== chatWin) return
+    cloudReady = true
+    paintCloud()
+    reportChatState()
+  })
+  chatWin.on('show', () => reportChatState())
+  w.on('blur', () => {
+    if (w !== chatWin) return
+    cloudFocus = false
+    if (chatOpen && !voiceTurn && chatCfg.blurHide) closeChatWin()
+  })
+  w.webContents.on('before-input-event', (e, input) => {
+    if (w !== chatWin || input.type !== 'keyDown' || input.key !== 'Escape' || input.isComposing) return
+    e.preventDefault()
+    if (voiceTurn) stopVoiceTurn(voiceTurn, '本次对讲已取消')
+    else closeChatWin()
+  })
+  const lost = () => {
+    if (w !== chatWin) return
+    releaseCloud()
+    if (voiceTurn) stopVoiceTurn(voiceTurn)
+  }
+  w.on('closed', lost)
+  w.webContents.on('render-process-gone', lost)
+  w.loadFile(path.join(__dirname, 'chat.html')).catch(lost)
+  return true
+}
+
+// 页面收齐首屏状态后再显示。被动提示不切走用户正在输入的应用。
+ipcMain.on('pet:cloud:paint', (e, version) => {
+  if (!fromCloud(e) || !cloudReady || version !== cloudVersion) return
+  if (cloudFocus && chatOpen && !voiceTurn) {
+    chatWin.show()
+    chatWin.focus()
+    cloudFocus = false
+  } else if (!chatWin.isVisible()) chatWin.showInactive()
+  reportChatState()
+})
+ipcMain.on('pet:cloud:hit', (e, hit) => {
+  if (fromCloud(e)) chatWin.setIgnoreMouseEvents(!hit, { forward: true })
+})
+
+function showCloudNote(text, tag, secs, big, id = '') {
+  if (!win || win.isDestroyed()) return false
+  if (chatOpen || cloudNote?.collapsed) {
+    sendChat(tag === '语音对讲' ? '__chatHint' : '__chatAppend', text, id)
+    // 窗口被用户折叠时保留草稿。新提示只更新预览，不启动销毁聊天窗的计时器。
+    if (!chatOpen) {
+      cloudNote = { tag: tag || '碎碎念', text: String(text || ''), collapsed: true }
+      if (!voiceTurn) paintCloud()
     }
-  }).catch(() => {})
+    return true
+  }
+  if (!win.isVisible?.() && !voiceTurn) return false
+  clearNote()
+  cloudNote = { text: String(text || ''), tag: tag || '碎碎念', big: Boolean(big), id }
+  if (voiceTurn) return true
+  if (!showCloud()) { clearNote(); return false }
+  noteTimer = setTimeout(() => {
+    clearNote()
+    if (!chatOpen && !voiceTurn) releaseCloud()
+  }, secs * 1000)
+  return true
+}
+function closeChatWin() {
+  if (!chatWin) return
+  chatOpen = cloudFocus = false
+  clearNote()
+  if (!voiceTurn) releaseCloud()
+  else reportChatState()
 }
 function openChatWin() {
-  if (chatWin && !chatWin.isDestroyed()) { chatWin.show(); chatWin.focus(); return }
-  chatWin = new BrowserWindow({
-    width: 320, height: 420, frame: false, resizable: false, alwaysOnTop: true,
-    skipTaskbar: true, show: false,
-    // 本地小窗只加载同目录 chat.html（无远程内容），直接 nodeIntegration 省一套 preload
-    webPreferences: { nodeIntegration: true, contextIsolation: false, spellcheck: false },
-  })
-  chatWin.setAlwaysOnTop(true, 'screen-saver')
-  chatWin.loadFile(path.join(__dirname, 'chat.html'))
-  // 窗口 show:false 时 chatWinAlive() 为 false；ready-to-show 里 show 之后必须补报一次 open:true，
-  // 否则服务端一直以为窗没开、回复会错发到桌面气泡（一审 #18 第 1 点）。
-  chatWin.once('ready-to-show', () => { positionChatWin(); chatWin.show(); chatWin.focus(); pushChatHistory(); reportChatState() })
-  // Esc 关窗：无边框小窗没有菜单加速键，主进程拦按键
-  chatWin.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') closeChatWin() })
-  chatWin.on('blur', () => { if (chatCfg.blurHide) closeChatWin() }) // 失焦自动收起（开关可配，默认开）
-  // 可见性变化一律补报：show() 返回时 isVisible() 未必已翻成 true，靠 show 事件兜底（一审 #18 第 1 点）。
-  chatWin.on('show', () => reportChatState())
-  chatWin.on('hide', () => reportChatState())
-  chatWin.on('closed', () => { chatWin = null; reportChatState() })
+  if (!chatCfg.enabled) return
+  const note = cloudNote
+  clearNote()
+  chatOpen = cloudFocus = true
+  win?.webContents.executeJavaScript('window.__hideBubble && window.__hideBubble()').catch(() => {})
+  if (!showCloud()) { chatOpen = cloudFocus = false; return }
+  pushChatHistory()
+  if (note && !note.collapsed) sendChat(note.tag === '语音对讲' ? '__chatHint' : '__chatAppend', note.text, note.id)
   reportChatState()
+  applyTrayMenu()
 }
-// 服务端认为「窗口 5 分钟没续报 = 已关」；窗口一直开着就每 2 分钟续报一次，
-// 否则超时后回复会错走桌面气泡（一审 #18-1）。
+function refreshCloudSettings() {
+  if (cloudReady) paintCloud()
+}
+ipcMain.on('pet:cloud:action', (e, action, version) => {
+  if (!fromCloud(e) || version !== cloudVersion) return
+  if (voiceTurn) {
+    if (action === 'cancel') stopVoiceTurn(voiceTurn, '本次对讲已取消')
+    if (action === 'confirm' && voiceTurn.state === 'listening') confirmVoiceTurn(voiceTurn)
+    return
+  }
+  if (action === 'close') closeChatWin()
+  if (action === 'open' && !chatOpen) openChatWin()
+  if (action === 'start' && chatOpen && chatCfg.enabled) toggleVoiceTalk()
+  if (action === 'minimize' && chatOpen) {
+    chatOpen = cloudFocus = false
+    cloudNote = { tag: '悄悄话', text: '点这里继续聊天', collapsed: true }
+    paintCloud()
+    reportChatState()
+    applyTrayMenu()
+  }
+})
 setInterval(() => { if (chatWinAlive()) reportChatState() }, 120_000).unref?.()
 function toggleChat() {
   if (!chatCfg.enabled) return
-  if (chatWinAlive()) closeChatWin()
+  if (chatOpen) closeChatWin()
   else openChatWin()
 }
 /** 快捷键（单键 toggle）：配置变更先注销旧键再注册新键；register 返回 false = 被占用 →
@@ -2239,17 +2424,17 @@ function applyChatHotkey() {
   reportChatState()
 }
 // 对话框发送（chat.html → ipc）：关键字闸在客户端先行（发送前命中 → 关窗、不请求模型；服务端 /chat 另有兜底）
-ipcMain.on('pet:chat:send', async (_e, text) => {
+ipcMain.on('pet:chat:send', async (e, text) => {
+  if (!fromCloud(e) || !chatOpen || voiceTurn || !chatCfg.enabled) return
+  const current = chatWin
   const t = String(text || '').trim().slice(0, 500)
   if (!t) return
   if (chatCfg.closeKeyword && t.includes(chatCfg.closeKeyword)) { closeChatWin(); return }
   const d = await apiPostAwait('/chat', { text: t })
-  if (!chatWin || chatWin.isDestroyed()) return // 回复途中窗被关：服务端已改走碎碎念气泡，这里不用管
-  // 支持多参：__chatAppend(text, messageId) —— 两路（POST 响应 / 服务端 chat 事件）带着同一个 id，
-  // chat.html 靠它去重；只传 text 会让同一条回复显示两次（一审 #18 第 3 点）。
-  const js = (fn, ...args) => chatWin.webContents.executeJavaScript(`window.${fn} && window.${fn}(${args.map((a) => JSON.stringify(String(a ?? ''))).join(',')})`).catch(() => {})
+  if (current !== chatWin) return
+  sendChat('__chatSent')
   if (d && d.ok && d.text) {
-    js('__chatAppend', d.text, d.messageId)
+    if (d.viaWindow !== false) sendChat('__chatAppend', d.text, d.messageId)
   } else if (d && d.closed) {
     closeChatWin() // 服务端兜底关键字命中（chatClose 事件也会关一次，幂等）
   } else {
@@ -2260,7 +2445,7 @@ ipcMain.on('pet:chat:send', async (_e, text) => {
       : d.reason === 'plugin-off' ? '插件开关没开'
       : d.reason === 'disabled' ? '对话框开关没开（面板里打开）'
       : '现在不方便聊'
-    js('__chatHint', why)
+    sendChat('__chatHint', why)
   }
 })
 
@@ -2287,11 +2472,14 @@ function updateVoiceConfig(cfg) {
   // 用户在本机关闭后，轮询、插件重载和桌宠重启都不能重新打开。
   if (changed && voiceTurn) stopVoiceTurn(voiceTurn, '语音设置已更改，本次对讲已取消')
   applyVoiceTalkHotkey()
-  if (changed) applyTrayMenu()
+  if (changed) {
+    applyTrayMenu()
+    refreshCloudSettings()
+  }
 }
 
-function voiceNotice(text, purpose = 'whisper') {
-  showBubble(text, '', 'text', '', '', purpose, '语音对讲')
+function voiceNotice(text) {
+  if (!showCloudNote(text, '语音对讲', 8)) showBubble(text, '', 'text', '', '', 'behavior', '语音对讲')
 }
 
 function setLocalVoice(enabled) {
@@ -2304,6 +2492,7 @@ function setLocalVoice(enabled) {
   if (!enabled && voiceTurn) stopVoiceTurn(voiceTurn)
   applyVoiceTalkHotkey()
   applyTrayMenu()
+  refreshCloudSettings()
   if (!saved) voiceNotice('本次已关闭，设置保存失败，重启后请再检查')
   else if (!enabled) voiceNotice('语音对讲已关闭')
   else if (voiceTalkReg) voiceNotice('按 ' + voiceTalkReg + ' 开始录音')
@@ -2347,13 +2536,26 @@ function stopVoiceTurn(turn, message) {
   turn.request?.controller.abort()
   if (!turn.win.isDestroyed()) turn.win.destroy()
   applyTrayMenu()
-  if (message) voiceNotice(message)
-  else if (turn.state !== 'error') hideBubble()
+  if (message || turn.error) voiceNotice(message || turn.error)
+  if (chatOpen || cloudNote?.collapsed) showCloud()
+  else if (cloudNote && !noteTimer) {
+    const { text, tag, big, id } = cloudNote
+    showCloudNote(text, tag, 9, big, id)
+  } else if (!cloudNote && chatWin) releaseCloud()
 }
 
 function armVoiceWatchdog(turn) {
   clearTimeout(turn.guard)
   turn.guard = setTimeout(() => stopVoiceTurn(turn, '语音对讲超时，已停止'), 70_000)
+}
+
+function confirmVoiceTurn(turn) {
+  turn.state = 'sending'
+  turn.confirmed = true
+  turn.mic = false
+  turn.win.webContents.executeJavaScript('window.__voiceToggle()')
+    .catch(() => stopVoiceTurn(turn, '录音未能提交，请重试'))
+  paintCloud()
 }
 
 function toggleVoiceTalk() {
@@ -2364,12 +2566,7 @@ function toggleVoiceTalk() {
   const active = voiceTurn
   if (active) {
     if (active.state !== 'listening') return stopVoiceTurn(active, '本次对讲已取消')
-    active.state = 'sending'
-    active.confirmed = true
-    active.mic = false
-    active.win.webContents.executeJavaScript('window.__voiceToggle()')
-      .catch(() => stopVoiceTurn(active, '录音未能提交，请重试'))
-    return
+    return confirmVoiceTurn(active)
   }
   let w
   try {
@@ -2381,7 +2578,11 @@ function toggleVoiceTalk() {
   const turn = voiceTurn = { win: w, state: 'preparing', mic: false }
   armVoiceWatchdog(turn)
   applyTrayMenu()
-  voiceNotice('正在检查语音识别，再按一次可取消')
+  if (cloudNote && !cloudNote.collapsed) clearNote()
+  if (win && !win.isDestroyed()) {
+    win.webContents.executeJavaScript('window.__hideBubble && window.__hideBubble()').catch(() => {})
+    showCloud()
+  }
   const failed = () => stopVoiceTurn(turn, '录音窗启动失败或已退出，请重试')
   w.once('closed', failed)
   w.webContents.once('render-process-gone', failed)
@@ -2406,14 +2607,19 @@ ipcMain.on('voice:state', (e, state) => {
   if (!turn) return
   if (state === 'listening' && !turn.mic) return
   if (state !== 'listening') turn.mic = false
-  turn.state = state
   armVoiceWatchdog(turn)
-  if (state === 'listening') voiceNotice('🎤 正在听，再按 ' + voiceTalkReg + ' 发送', 'voiceRecording')
-  if (state === 'thinking') voiceNotice('录音已结束，正在处理…')
-  if (state === 'speaking') voiceNotice('🔊 正在回答…')
+  if (turn.state === state) return
+  turn.state = state
+  if (state === 'listening') turn.since = Date.now()
+  if (['listening', 'thinking', 'speaking'].includes(state)) paintCloud()
+})
+ipcMain.on('voice:level', (e, value) => {
+  if (voiceSender(e.sender)?.state !== 'listening' || !cloudReady || !Number.isFinite(value)) return
+  chatWin.webContents.send('pet:cloud:level', Math.min(1, Math.max(0, value)))
 })
 ipcMain.on('voice:message', (e, text) => {
-  if (voiceSender(e.sender)) voiceNotice(String(text || '语音对讲出了点问题，请重试'))
+  const turn = voiceSender(e.sender)
+  if (turn) turn.error = String(text || '语音对讲出了点问题，请重试')
 })
 ipcMain.on('voice:done', e => stopVoiceTurn(voiceSender(e.sender)))
 ipcMain.on('voice:cancel', (e, id) => {
@@ -2456,7 +2662,10 @@ ipcMain.handle('voice:request', async (e, opts) => {
     turn.request = null
   }
 })
-app.on('will-quit', () => stopVoiceTurn(voiceTurn))
+app.on('will-quit', () => {
+  if (chatWin) releaseCloud()
+  stopVoiceTurn(voiceTurn)
+})
 
 // ---------- 小屋（复式场景窗：移植自 zizic04/dsh-pet-home，MIT；素材 CC BY-NC-SA 禁商用，自用） ----------
 // 与对话框同款的第二窗模式（nodeIntegration 直连 ipc，省一套 preload）：
@@ -2624,7 +2833,12 @@ function createWindow() {
   })
   win.once('ready-to-show', () => { clampWindowToArea(); pushPackToRenderer(); pushAnimRate() })
   win.on('show', () => { clampWindowToArea(); stopThrow() }) // 重新显示时确保回到屏幕内、且没有残留的飞行循环
-  win.on('hide', () => { stopThrow(); stopDrag() }) // 隐藏/关窗时拖拽循环也要停：stopDrag 不依赖 win，先清再置 null 都安全
+  win.on('hide', () => {
+    stopThrow()
+    stopDrag()
+    if (chatWin) releaseCloud()
+    stopVoiceTurn(voiceTurn)
+  })
   win.on('closed', () => { stopThrow(); stopDrag(); win = null })
 }
 

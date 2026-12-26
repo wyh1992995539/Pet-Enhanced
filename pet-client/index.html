@@ -398,6 +398,15 @@
     bubbleTimer = setTimeout(hide, Math.max(6500, (secs || 8) * 1000))
     // 气泡弹出：文本写入后布局要等一帧才稳定，rAF 后量实高再让窗口向上长
     requestAnimationFrame(refitWindow)
+    return bubbleAnimation(anim, playbackId, purpose)
+  }
+  // 碎碎念正文由共用云朵窗显示。主窗仅负责表情、动作和原来的播放回执。
+  window.__cloudAnimation = ([mood, anim, playbackId, purpose]) => {
+    if (bubble.classList.contains('show')) hide()
+    pet.className = 'mood-' + (mood || 'neutral')
+    return bubbleAnimation(anim, playbackId, purpose)
+  }
+  function bubbleAnimation(anim, playbackId, purpose) {
     // 起播动画：点播优先，其次 speak 池；点播 + 有回执号时把它带回给主进程（POST /playback）
     if (['work', 'idle_anim', 'pinch'].includes(purpose) || (!anim && currentKind === 'menu')) return null
     // 自带包没有专门的摸摸动画，沿用点击回应池。自定义包优先使用它自己的动作。

@@ -60,6 +60,19 @@ function renderer(t) {
   return { api, video, info: api.__playAnimInfo, playing, end, fail }
 }
 
+test('云朵显示正文时，桌宠主窗仍能播放指定动作并传回回执', t => {
+  const { api, info, end } = renderer(t)
+  api.__startMoveAnim('walk')
+  const played = api.__cloudAnimation(['happy', 'wave', 'ack-7', 'whisper'])
+  assert.equal(played.anim, 'wave')
+  assert.equal(played.playbackId, 'ack-7')
+  assert.equal(info().kind, 'speak')
+  end()
+  assert.equal(info().anim, 'walk')
+  assert.equal(api.__cloudAnimation(['neutral', '', '', 'work']), null)
+  assert.equal(info().kind, 'move')
+})
+
 for (const kind of ['menu', 'speak']) {
   test(`移动中插播 ${kind}，播完继续走动`, t => {
     const { api, info, end } = renderer(t)

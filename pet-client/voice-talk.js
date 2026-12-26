@@ -26,11 +26,49 @@ function releaseMic(stream) {
   }
 }
 
+function stopMeter(turn) {
+  const meter = turn.meter
+  if (!meter) return
+  turn.meter = null
+  clearInterval(meter.timer)
+  try { meter.source?.disconnect() } catch {}
+  try { meter.analyser?.disconnect() } catch {}
+  try { meter.context.close().catch(() => {}) } catch {}
+}
+
+// 只给对话框发送音量值。分析器复用当前录音流，不连接扬声器，失败时不影响录音。
+async function startMeter(turn) {
+  if (typeof AudioContext !== 'function') return
+  try {
+    const meter = turn.meter = { context: new AudioContext() }
+    if (meter.context.state === 'suspended') await meter.context.resume()
+    if (turn.meter !== meter) return // 等待恢复期间已取消或确认
+    meter.source = meter.context.createMediaStreamSource(turn.stream)
+    meter.analyser = meter.context.createAnalyser()
+    meter.analyser.fftSize = 4096
+    meter.source.connect(meter.analyser)
+    const samples = new Float32Array(meter.analyser.fftSize)
+    meter.timer = setInterval(() => {
+      if (turn.meter !== meter || active !== turn || turn.phase !== 'recording') return
+      try {
+        meter.analyser.getFloatTimeDomainData(samples)
+        let energy = 0
+        for (let i = 0; i < samples.length; i++) energy += samples[i] * samples[i]
+        // 均方值转 dBFS，再将 -60 到 -6 dBFS 映射到 0..1，保留轻声说话的起伏。
+        const db = 10 * Math.log10(energy / samples.length)
+        const level = Number.isFinite(db) ? Math.min(1, Math.max(0, (db + 60) / 54)) : 0
+        ipcRenderer.send('voice:level', level)
+      } catch { stopMeter(turn) }
+    }, 64)
+  } catch { stopMeter(turn) }
+}
+
 function finish(turn, message = '') {
   if (!turn || active !== turn) return
   active = null
   clearTimeout(turn.timer)
   clearInterval(turn.heartbeat)
+  stopMeter(turn)
   if (turn.requestId) ipcRenderer.send('voice:cancel', turn.requestId)
   const { recorder, audio } = turn
   if (recorder) {
@@ -108,6 +146,7 @@ async function start(turn) {
     recorder.start(250)
     turn.phase = 'recording'
     state('listening')
+    startMeter(turn)
     deadline(turn, REC_MAX_MS, '录音已满 60 秒，已停止并丢弃，未发送')
     turn.heartbeat = setInterval(() => {
       if (active === turn && turn.phase === 'recording') state('listening')
@@ -121,6 +160,7 @@ function confirmRecording(turn) {
   }
   turn.phase = 'encoding'
   clearInterval(turn.heartbeat)
+  stopMeter(turn)
   deadline(turn, MIC_TIMEOUT_MS, '录音处理超时，未发送')
   state('thinking')
   try { turn.recorder.stop() } catch { return finish(turn, '停止录音失败，本次录音未发送') }
