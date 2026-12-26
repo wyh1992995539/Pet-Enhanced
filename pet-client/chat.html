@@ -43,11 +43,12 @@
   #noteText[role="button"] { cursor: pointer; }
   #noteText.long { top: 40%; bottom: 9%; right: 12%; font-size: 14px; font-weight: 500; text-wrap: pretty; }
   #noteText.big { font-size: 15px; }
-  #noteText.big.balance { font-size: 13px; color: #46628a; line-height: 1.42; font-variant-numeric: tabular-nums; }
-  #noteText.big.balance::first-line { font-size: 20px; font-weight: 650; color: #233f70; }
+  #noteText.balance { inset: 38% 10% 6% 15%; font-size: 13px; line-height: 1.35; text-wrap: wrap; }
+  #noteText.big.balance { color: #46628a; font-variant-numeric: tabular-nums; }
+  #noteText.big.balance::first-line { font-size: 19px; font-weight: 650; color: #233f70; }
   #bubble header:has(+ #noteClose + #noteText.long) { top: 19%; }
-  #bubble:has(#noteText.balance) header { font-size: 13px; gap: 5px; }
-  #bubble:has(#noteText.balance) #noteClose { right: 16%; }
+  #bubble:has(#noteText.balance) header { left: 15%; font-size: 12px; gap: 4px; }
+  #bubble:has(#noteText.balance) #noteClose { top: calc(20% - 2px); right: 15%; width: 24px; height: 24px; }
   #bubble .whale { right: 5%; bottom: 6%; width: 31px; }
   #voice header { left: 16%; top: 16%; }
   #timer { position: absolute; right: 19%; top: 17%; color: #386ca8; font-weight: 600; font-size: 14px;
@@ -61,15 +62,17 @@
   #notice { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; }
   body:not([data-state="listening"]) #wave i { animation: wait 1.1s ease-in-out infinite alternate; }
   @keyframes wait { to { height: 48%; opacity: .55; } }
-  #chat header { top: 9%; left: 22%; font-size: 16px; }
+  #chat header { top: 9%; left: 22%; font-size: 15px; }
   #tools { position: absolute; top: 14%; right: 23%; display: flex; gap: 2px; }
-  #chat .whale { right: 9%; bottom: 24%; width: 32px; }
+  #tools button, #field button { width: 24px; height: 24px; }
+  #chat .whale { right: 8%; bottom: 24%; width: 27px; }
   #msgs { position: absolute; inset: 26% 10% 24% 11%; overflow: auto; padding: 2px 5px 3px;
     scrollbar-gutter: stable; overscroll-behavior: contain; user-select: text; }
   #msgs, #noteText { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  #msgs.scrolled { mask-image: linear-gradient(transparent, black 12px); }
   #msgs:hover, #noteText:hover { scrollbar-color: #6898d775 transparent; }
-  .m { width: fit-content; max-width: 84%; overflow-wrap: anywhere; white-space: pre-wrap;
-    border-radius: 14px; margin-bottom: 6px; padding: 4px 10px; line-height: 1.4;
+  .m { width: fit-content; max-width: 84%; overflow-wrap: anywhere; white-space: pre-wrap; text-wrap: balance;
+    border-radius: 13px; margin-bottom: 4px; padding: 3px 8px; line-height: 1.4; font-size: 14px;
     background: #ffffffed; border: 1px solid #dfeaf8;
     box-shadow: 0 2px 4px #426bad16; font-weight: 500; }
   .m.pet { border-bottom-left-radius: 4px; }
@@ -85,9 +88,9 @@
     box-shadow: inset 0 2px 6px #91b6e32e,0 2px 6px #426bad22; border-radius: 22px;
     background: linear-gradient(125deg,#fff,#fafdff); border: 1px solid #cfdeef; }
   #field:focus-within { border-color: #8abdfd; }
-  #inp { min-width: 0; flex: 1; line-height: 25px; outline: none; font-size: 14px; }
+  #inp { min-width: 0; flex: 1; line-height: 24px; outline: none; font-size: 14px; }
   #inp::placeholder { color: #526f9a; }
-  #send { width: 32px; height: 32px; }
+  #send { width: 30px; height: 30px; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
@@ -209,6 +212,7 @@ for (const [id, name] of Object.entries({ noteClose: 'close', close: 'close', mi
   cancel: 'cancel', confirm: 'confirm', mic: 'start' })) $(id).onclick = () => action(name)
 
 const seen = new Set()
+msgs.addEventListener('scroll', () => msgs.classList.toggle('scrolled', msgs.scrollTop > 1))
 function message(role, text, id) {
   if (!text || (id && seen.has(id))) return null
   if (id) seen.add(id)
@@ -272,7 +276,7 @@ function setNote({ note, canChat }) {
   const long = note.text.length > 20 || note.text.split('\n').length > 2
   el.classList.toggle('long', long)
   el.classList.toggle('big', Boolean(note.big))
-  $('bubble').querySelector('.whale').toggleAttribute('hidden', long)
+  $('bubble').querySelector('.whale').toggleAttribute('hidden', long || balance)
   el.setAttribute('role', canChat ? 'button' : 'note')
   el.tabIndex = canChat ? 0 : -1
   el.title = canChat ? '点击进入悄悄话' : ''

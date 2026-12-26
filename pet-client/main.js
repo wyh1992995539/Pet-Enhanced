@@ -370,6 +370,7 @@ async function pollLoop() {
           // 对话框回复（对话框开着时服务端走这条；messageId 与 POST 响应同源，chat.html 自己去重）
           if (chatOpen || cloudNote?.collapsed) sendChat('__chatAppend', String(e.text || ''), e.messageId)
           else showCloudNote(e.text, '悄悄话', 9, false, e.messageId)
+          playChatReaction(e)
         } else if (e.type === 'chatClose' && !firstBoot) {
           closeChatWin() // 关键字关闭（服务端兜底闸下发）
         } else if (e.type === 'focus') {
@@ -2207,7 +2208,9 @@ function cloudLayout(mode) {
   const margin = 5
   const minX = area.x + margin, maxX = area.x + area.width - margin
   const minY = area.y + margin, maxY = area.y + area.height - margin
-  const [w, h] = mode === 'chat' ? [364, 250] : mode === 'voice' ? [276, 158]
+  const [w, h] = mode === 'chat' ? [310, 214] : mode === 'voice' ? [276, 158]
+    // 查询中、常规三行结果与错误提示用同一高度，避免分数缩放时反复调整窗口。
+    : cloudNote?.tag === '余额' ? [210, 144 + Math.min(2, Math.max(0, cloudNote.text.split('\n').length - 3)) * 20]
     : [250, 144 + Math.min(66, Math.max(0, Math.ceil((cloudNote?.text.length || 0) / 10) - 2) * 22)]
   const width = Math.min(w, maxX - minX)
   const height = Math.min(h, maxY - minY)
@@ -2308,6 +2311,9 @@ function showCloud() {
   w.setIgnoreMouseEvents(true, { forward: true })
   w.once('ready-to-show', () => {
     if (w !== chatWin) return
+    // Windows 在 125% 等缩放下可能放大初建的无框窗。首次显示前按原布局校准一次。
+    const [width, height] = w.getSize()
+    if (Math.abs(width - bounds.width) > 1 || Math.abs(height - bounds.height) > 1) cloudBounds = null
     cloudReady = true
     paintCloud()
     reportChatState()
@@ -2440,6 +2446,16 @@ function applyChatHotkey() {
   }
   reportChatState()
 }
+// POST 和轮询可能先后抵达同一条消息。即使当时忙于拖拽等操作，也不在稍后补播。
+const seenReactions = new Set()
+function playChatReaction({ messageId, chatAnim, chatPack }) {
+  if (!messageId || !chatAnim || typeof chatAnim !== 'string' || seenReactions.has(messageId)) return
+  seenReactions.add(messageId)
+  if (seenReactions.size > 64) seenReactions.delete(seenReactions.values().next().value)
+  if (!chatOpen || !chatCfg.enabled || voiceTurn || focusOn || drag || mover || thrower || cancelPin ||
+      !desktopVisible() || !behaviorActionEnabled('idle_anim') || !chatPack || chatPack !== pack?.name) return
+  win.webContents.executeJavaScript(`window.__chatReaction?.(${JSON.stringify(chatAnim)})`).catch(() => {})
+}
 // 对话框发送（chat.html → ipc）：关键字闸在客户端先行（发送前命中 → 关窗、不请求模型；服务端 /chat 另有兜底）
 ipcMain.on('pet:chat:send', async (e, text) => {
   if (!fromCloud(e) || !chatOpen || voiceTurn || !chatCfg.enabled) return
@@ -2451,7 +2467,10 @@ ipcMain.on('pet:chat:send', async (e, text) => {
   if (current !== chatWin) return
   sendChat('__chatSent')
   if (d && d.ok && d.text) {
-    if (d.viaWindow !== false) sendChat('__chatAppend', d.text, d.messageId)
+    if (d.viaWindow !== false) {
+      sendChat('__chatAppend', d.text, d.messageId)
+      playChatReaction(d)
+    }
   } else if (d && d.closed) {
     closeChatWin() // 服务端兜底关键字命中（chatClose 事件也会关一次，幂等）
   } else {

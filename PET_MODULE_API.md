@@ -85,7 +85,7 @@
 - `{"type":"focus","enabled":bool}`（专注开关）
 - `{"type":"pack","pack":"fish"}`（形象包切换）
 - `{"type":"work","state":"thinking|working|result|waiting|success|error|null","task":"改桌宠气泡","label":"思考中","text":"「改桌宠气泡」搞定啦！","bubble":true,"notify":true}`（干活状态；`null` = 回空闲）。客户端按 `state` 切动画，`success`/`error` 时用 `text` 弹气泡 + 发系统通知（`bubble`/`notify` 是面板开关的判定结果，客户端只照做）。
-- `{"type":"chat","text":"…","messageId":"…","windowOpen":true}`（对话框回复；`messageId` 与 `POST /chat` 响应同源，客户端去重）
+- `{"type":"chat","text":"…","messageId":"…","windowOpen":true}`（对话框回复，与 `POST /chat` 共享 `messageId`。从 enhanced.11 起，这两处可同时携带 `chatPack` 和 `chatAnim`，分别是当前形象包名和动画 ID。仅文字聊天开启且允许 `idle_anim` 时可用。客户端按消息去重，不从历史补播，不下发行为单。）
 - `{"type":"chatClose"}`（关键字命中 → 客户端关对话框）
 
 事件队列纯内存（≤200 条，重启即丢）；`bootId` 每次插件重启换新，客户端发现变了要重取水位。

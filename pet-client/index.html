@@ -343,6 +343,13 @@
     const name = pickFrom('idle')
     return name ? playAnim(name, null, 'idle') : false
   }
+  // 文字聊天只插播当前包的一段视频。手动点播、点击、拖动和移动优先。
+  window.__chatReaction = id => {
+    if (dragging || moving || !Object.hasOwn(packAnims, id) || !available(id)) return false
+    if (currentAnim && !['idle', 'work', 'chat'].includes(currentKind)) return false
+    clearTimeout(idleTimer)
+    return playAnim(id, null, 'chat')
+  }
 
   // ---------- 跑动动画（一移动就循环播「原地漂浮踏步」） ----------
   // 主进程 moveWindowTo 在真正开始位移时 __startMoveAnim(id)，停下时 __stopMoveAnim()。
@@ -503,7 +510,7 @@
     const st = String(state || '')
     if (workState === st) return true
     workState = st
-    if (currentKind === 'move' || currentKind === 'menu') return true
+    if (currentKind === 'move' || currentKind === 'menu' || currentKind === 'chat') return true
     if (st && playWork()) return true
     if (currentKind === 'work') afterAnim()
     return !st

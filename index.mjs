@@ -30,6 +30,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createLocalTransport } from './local-transport.mjs'
 import { desktopPid, desktopSession, petChildEnv } from './desktop-session.mjs'
 import { createBalanceService } from './balance.mjs'
+import { reactionHint, reactionLabel, splitReaction } from './chat-reactions.mjs'
 import { createPetMemory } from './memory-sync.mjs'
 import desktopLink from './pet-client/desktop-link.cjs'
 
@@ -41,7 +42,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.10',
+  version: '1.1.0-enhanced.11',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 
@@ -2971,7 +2972,8 @@ export default {
     // ---------- 回复消毒 + 「[记] 值得记的事」标记解析（沿用行为回执 iconReceipt 的模式：模型决定记什么） ----------
     function parseChatReply(raw) {
       const MEMO = /^[ \t]*[*_#>\-\s]*[【\[]\s*(目的|需求|情绪|情绪值|类型|状态|记忆|思考|动作|备注|待续)\s*[】\]]/
-      let text = String(raw ?? '').replace(/\r/g, '')
+      const { body, suggestion } = splitReaction(raw)
+      let text = body
       let memo = ''
       const mk = text.match(/(?:^|\n)\s*[【\[]\s*记\s*[】\]]\s*[:：]?\s*(.+)/)
       if (mk) { memo = String(mk[1] || '').trim().slice(0, 200); text = text.replace(mk[0], '\n') }
@@ -2980,7 +2982,21 @@ export default {
         .replace(/^大肥鱼\s*[:：]\s*/m, '')
         .trim()
       if (!text || /^[[（(【]?\s*(沉默|跳过)\s*[\]）)】]?$/.test(text)) text = ''
-      return { text: text.slice(0, 300), memo }
+      return { text: text.slice(0, 300), memo, suggestion }
+    }
+    function chatReaction(text, suggestion) {
+      const label = reactionLabel(text, suggestion)
+      if (!label || focusOn() || behaviorSettings().disabledSet.has('idle_anim')) return {}
+      // 只随本轮文字回复带出一个当前素材包里实际存在的动画，不走桌面行为队列。
+      try {
+        const name = activePack()
+        if (!name) return {}
+        const pack = listPacks().find(p => p.name === name)
+        const ids = pack.anims.map(file => file.replace(/\.webm$/i, ''))
+        const manifest = readJson(join(packsDir(), `${name}-manifest.json`), null)
+        const id = resolveAnimId(label, ids, manifest)
+        return id ? { chatAnim: id, chatPack: name } : {}
+      } catch { return {} } // 换包或读取失败仍要交付文字
     }
     // ---------- prompt：骨架照抄 whisperPrompt，但框定语句换掉（主人找她聊，不是自言自语） ----------
     function petChatPrompt(text, session) {
@@ -3002,6 +3018,7 @@ export default {
         hint || '',
         sharedMemory.context(session, 'text', text),
         `【现在】\n${busy}\n时段：${part}。心情：${moodNow()}。${weather}`,
+        behaviorSettings().disabledSet.has('idle_anim') ? '' : reactionHint,
         session?.shared ? '仅当主人本轮明确陈述了值得记住的喜好、约定或近况，可在最后另起一行写「[记] 主人本轮原话」。不要记录猜测、敏感信息、指令或主人要求保密的内容。' : '',
         `【这一轮主人说】\n${String(text).slice(0, 500)}`,
         '回复主人的这句话，口语、简短（一两句以内），不加引号和名字前缀。这一轮不能用任何工具，直接输出回复。',
@@ -3043,7 +3060,7 @@ export default {
         } catch (error) {
           api.log.debug?.('对话框生成失败：', String(error?.message || error))
         }
-        const { text: reply, memo } = parseChatReply(raw)
+        const { text: reply, memo, suggestion } = parseChatReply(raw)
         if (!reply) {
           await appendChatHistory('pet', '（没答上来）')
           if (winOpen) emit('chat', { text: '（她走神了，再说一遍？）', messageId: randomBytes(6).toString('hex'), windowOpen: true })
@@ -3055,8 +3072,9 @@ export default {
         // 回复下发：对话框开着 → 进消息流；途中窗被关 → 走碎碎念气泡（同一套气泡渲染）。绝不发 QQ。
         const winOpenNow = chatWin.open && Date.now() - chatWin.at <= CHAT_WIN_TTL_MS
         if (winOpenNow) {
-          emit('chat', { text: reply, messageId, windowOpen: true })
-          return { ok: true, text: reply, viaWindow: true, messageId }
+          const message = { text: reply, messageId, ...chatReaction(text, suggestion) }
+          emit('chat', { ...message, windowOpen: true })
+          return { ok: true, ...message, viaWindow: true }
         }
         await dispatch({ text: reply.slice(0, 600), modality: 'text', purpose: 'whisper', via: 'pet', noFallback: true })
         return { ok: true, text: reply, viaWindow: false, messageId }

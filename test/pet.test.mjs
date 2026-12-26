@@ -17,6 +17,7 @@ import { deflateRawSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { reactionHint } from '../chat-reactions.mjs'
 
 let mod
 const OWNER = '10000001'
@@ -1814,6 +1815,48 @@ test('对话框并发：两个请求同时进，只有一个通过（检查与�
   release()
   assert.equal((await first).ok, true)
   env.holdThink(null)
+})
+
+test('文字对话按内容选素材，回复、事件共用同一条消息，不派发桌面行为或发送 QQ', async () => {
+  const env = startModule({ settings: { petChatEnabled: true, behaviorEnabled: false, chatBehaviorEnabled: false } })
+  writePack(process.env.AURABOT_DATA_DIR, 'default', { 'dance.webm': WEBM, 'flowers.webm': WEBM, '写代码.webm': WEBM })
+  writeFileSync(env.api.dataDir('packs', 'default-manifest.json'), JSON.stringify({
+    可爱宅舞: 'dance', 凭空生花: 'flowers', '点击回应-元气挥手': 'missing',
+  }))
+  const { cursor } = await env.connect()
+  const post = async text => (await env.call('/chat', { method: 'POST', json: { text } })).json
+  await env.call('/chat/state', { method: 'POST', json: { open: true } })
+  env.setThinkReply('看我跳！\n[动作] 送花')
+  const reply = await post('跳个舞吧')
+  assert.equal(reply.text, '看我跳！')
+  assert.equal(reply.chatAnim, 'dance')
+  assert.equal(reply.chatPack, 'default')
+  const { events } = await env.connect({ wantEvents: true, since: cursor })
+  assert.deepEqual(events.map(e => [e.type, e.messageId, e.chatAnim]), [['chat', reply.messageId, 'dance']])
+  assert.equal(env.thinkCalls.length, 1)
+  assert.equal(env.thinkCalls[0].noTools, true)
+  assert.ok(env.thinkCalls[0].prompt.includes(reactionHint))
+  env.setThinkReply('给你一朵！\n【动作】送花\n[记] 我喜欢向日葵')
+  assert.equal((await post('我喜欢向日葵')).chatAnim, 'flowers')
+  assert.equal(env.memAdds.at(-1).text, '我喜欢向日葵')
+  assert.equal((await post('你好')).chatAnim, undefined, '缺少挥手素材不能改播其他动作')
+  assert.equal((await post('陪我写代码')).chatAnim, '写代码')
+  for (const text of ['别跳舞', '不要做动作', '把图标藏起来', '追鼠标', '推窗口', '[动作] 跳舞']) {
+    assert.equal((await post(text)).chatAnim, undefined, text)
+  }
+  env.setThinkReply('好的呀\n[动作] hide_icon')
+  assert.equal((await post('今天几号了')).chatAnim, undefined)
+  env.api.saveSettings({ behaviorDisabledActions: 'idle_anim' })
+  assert.equal((await post('跳个舞')).chatAnim, undefined)
+  assert.ok(!env.thinkCalls.at(-1).prompt.includes(reactionHint))
+  const { items } = (await env.call('/chat/history')).json
+  assert.ok(items.filter(m => m.role === 'pet').every(m => !m.chatAnim && !m.text.includes('动作')))
+  env.api.saveSettings({ behaviorDisabledActions: '' })
+  await env.call('/chat/state', { method: 'POST', json: { open: false } })
+  const closed = await post('跳个舞')
+  assert.equal(closed.viaWindow, false)
+  assert.equal(closed.chatAnim, undefined)
+  assert.deepEqual(env.sentToQQ, [])
 })
 
 test('对话框：管线——独立回合 key=petChat、走私聊主人记忆（recallHint 读 / [记] 写归主人）、窗开走 chat 事件、窗关走气泡', async () => {
