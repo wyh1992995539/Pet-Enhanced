@@ -96,6 +96,20 @@
   // 底边贴舞台底（脚踩地面）、水平居中。舞台仍是 240×240，拖拽/物理/命中都不用改。
   // 39 段动画包围盒几乎一致（y 63~330），所以一次性裁切安全；换包时重算。
   let cropDone = false
+  // 记录未按压的角色轮廓。使用视口比例，可兼容 Electron 保存的页面缩放。
+  // 不读每帧的 transform，避免捏压、反弹或动画切换时边界跟着抖动。
+  let silhouette = null
+  function reportSpan() {
+    if (!innerWidth) return
+    const box = video.style.display === 'none' && pet.style.display !== 'none'
+      ? { left: pet.offsetLeft, width: pet.offsetWidth }
+      : silhouette || { left: 0, width: stage.offsetWidth }
+    const left = stage.offsetLeft + box.left
+    const pad = box.width * .015 + 1 // 给拖动时 1.03 倍的横向形变留出空间
+    window.petBridge?.reportSpan?.(Math.max(0, (left - pad) / innerWidth),
+      Math.min(1, (left + box.width + pad) / innerWidth))
+  }
+  window.addEventListener('resize', reportSpan)
   function detectCharBox() {
     try {
       const vw = video.videoWidth, vh = video.videoHeight
@@ -125,20 +139,28 @@
   function applyStageCrop() {
     if (cropDone) return
     const bb = detectCharBox()
-    if (!bb) return
+    if (!bb) { reportSpan(); return }
     const STAGE_W = 240, STAGE_H = 240 // 与 CSS #stage 一致
     const k = Math.min(STAGE_H / bb.h, STAGE_W / bb.w) // 人物填满舞台高的缩放（本来就宽就按宽收）
-    if (k <= (240 / bb.vw) * 1.08) { cropDone = true; return } // 素材本来就满格：别白折腾
+    if (k <= (240 / bb.vw) * 1.08) {
+      silhouette = { left: bb.x0 * STAGE_W / bb.vw, width: bb.w * STAGE_W / bb.vw }
+      cropDone = true
+      reportSpan()
+      return
+    }
     video.style.width = (bb.vw * k) + 'px'
     video.style.height = (bb.vh * k) + 'px'
     // 透明边距不属于角色。捏压和落地弹跳都围绕角色的脚底中心变形。
     video.style.transformOrigin = ((bb.x0 + bb.w / 2) * k) + 'px ' + ((bb.y0 + bb.h) * k) + 'px'
     video.style.left = (STAGE_W / 2 - (bb.x0 + bb.w / 2) * k) + 'px'
     video.style.bottom = (-(bb.vh - (bb.y0 + bb.h)) * k) + 'px' // 人物底边贴舞台底
+    silhouette = { left: (STAGE_W - bb.w * k) / 2, width: bb.w * k }
     cropDone = true
+    reportSpan()
   }
   function resetStageCrop() {
     cropDone = false
+    silhouette = null
     video.style.width = ''
     video.style.height = ''
     video.style.left = ''
@@ -164,6 +186,8 @@
     workMap = (p && p.workStatus) || {}
     if (!hasAnims()) stopVideo()
     else if (!currentAnim) playStill() // 首次拿到素材表：先摆一个待机立绘（别露 emoji）
+    // 同一素材重连后可能仍停在原帧，浏览器不会再触发 loadeddata。
+    if (video.readyState >= 2 && video.style.display !== 'none') applyStageCrop()
     scheduleIdle()
   }
   const hasAnims = () => Object.keys(packAnims).length > 0
@@ -204,6 +228,7 @@
     video.pause(); video.removeAttribute('src'); video.style.display = 'none'
     delete video.dataset.anim
     pet.style.display = 'flex'
+    reportSpan()
     currentAnim = ''
     currentKind = ''
   }
@@ -375,6 +400,15 @@
     const bh = bubble.classList.contains('show') ? Math.min(BUBBLE_MAX_H, bubble.offsetHeight) : 0
     window.petBridge && window.petBridge.fitWindow(bh ? REST_H + 12 + bh + 8 : REST_H)
   }
+  // 贴边时可能有一部分透明窗体在屏幕外。只移动或收窄气泡，角色留在原处。
+  window.petBridge?.onBubbleArea?.((left, right) => {
+    const lo = Math.ceil(left * innerWidth) + 2
+    const hi = Math.floor(right * innerWidth) - 2
+    const width = Math.min(240, Math.max(1, hi - lo))
+    bubble.style.width = width + 'px'
+    bubble.style.left = Math.max(lo, Math.min(20, hi - width)) + 'px'
+    if (bubble.classList.contains('show')) refitWindow()
+  })
 
   // ---------- 落地挤压（P3）：主进程甩抛落地回调 __squash(冲击速度) ----------
   let squashToken = 0 // 单飞行：新的挤压直接接管旧的，避免多次回调叠出一堆并发的 rAF 循环
@@ -564,7 +598,7 @@
   // ---------- 兜底：素材表迟迟没来（插件离线 / 端口未就绪）才露 emoji，别让窗口一直空着 ----------
   // 正常情况下 __setPack 一到就 playStill()，这里只是「1.5 秒还没有任何素材」时的保命显示。
   setTimeout(() => {
-    if (!hasAnims() && !currentAnim) pet.style.display = 'flex'
+    if (!hasAnims() && !currentAnim) { pet.style.display = 'flex'; reportSpan() }
   }, 1500)
   // 开局先收一次窗口：窗口模板是 430 高，渲染页就绪后没有气泡就该缩到贴合宠物本体
   refitWindow()

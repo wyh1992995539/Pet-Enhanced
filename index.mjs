@@ -39,7 +39,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.3',
+  version: '1.1.0-enhanced.4',
   api: 1,
   description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
 

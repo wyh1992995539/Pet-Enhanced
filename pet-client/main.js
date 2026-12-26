@@ -442,6 +442,42 @@ function winSizeDip() {
   // 分数缩放下回读矩形向外取整。小误差不应改变下一帧的边界或脚底位置。
   return [Math.abs(w - expectedW) <= 2 ? expectedW : w, Math.abs(h - appliedHeight) <= 2 ? appliedHeight : h]
 }
+// 横向只限制不透明的角色部分。渲染页实测的是视口比例，缩放后再换算成 DIP。
+// 未收到首帧时保留整窗保护。left/right 都从窗口左侧起算。
+let petSpan = null
+function visibleSpan(w) {
+  return petSpan
+    ? { left: Math.floor(petSpan.left * w), right: Math.ceil(petSpan.right * w) }
+    : { left: 0, right: w }
+}
+function clampPetX(x, origin, width, w) {
+  const { left, right } = visibleSpan(w)
+  return Math.round(Math.min(Math.max(x, origin - left), origin + width - right))
+}
+let lastBubbleArea = ''
+function updateBubbleArea(x, w) {
+  if (fitBaseH <= REST_H || !win || win.isDestroyed()) return
+  const d = virtualDesktopBounds()
+  const left = Math.max(0, (d.x - x) / w)
+  const right = Math.min(1, (d.x + d.w - x) / w)
+  const key = left + ',' + right
+  if (left >= right || lastBubbleArea === key) return
+  lastBubbleArea = key
+  win.webContents.send('pet:bubble-area', left, right)
+}
+ipcMain.on('pet:span', (e, left, right) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return
+  if (!Number.isFinite(left) || !Number.isFinite(right) || left < 0 || right > 1 || right <= left) return
+  petSpan = { left, right }
+  const [w] = winSizeDip()
+  const [x, y] = win.getPosition()
+  if (!drag && !thrower) {
+    const d = virtualDesktopBounds()
+    const nx = clampPetX(x, d.x, d.w, w)
+    if (nx !== x) { setWinPos(nx, y); return }
+  }
+  updateBubbleArea(x, w)
+})
 /** 可见身体（#stage）在窗口内的盒子：offsetX/offsetY 是身体左上角相对窗口左上角的偏移。
  *  入参 w/h 必须是 winSizeDip() 的 DIP 意图尺寸。
  *  E2E 实测教训（2026-11-07）：缩放倍率不能再按「窗口宽 / 280」反推——dsf≠1 时窗口宽语义漂移
@@ -453,9 +489,10 @@ function bodyBox(w, h) {
   const bh = Math.round(BODY.height * s)
   const offX = Math.round(BODY.left * s)
   const offY = Math.round(BODY.bottom * s)
-  const width = Math.min(bw, w)
+  const span = petSpan && visibleSpan(w)
+  const width = span ? span.right - span.left : Math.min(bw, w)
   const height = Math.min(bh, Math.max(32, h - offY))
-  return { width, height, offsetX: Math.max(0, Math.min(offX, w - width)), offsetY: Math.max(0, h - offY - height) }
+  return { width, height, offsetX: span ? span.left : Math.max(0, Math.min(offX, w - width)), offsetY: Math.max(0, h - offY - height) }
 }
 function stopThrow() {
   if (thrower) { clearTimeout(thrower); thrower = null }
@@ -477,6 +514,7 @@ function setWinPos(x, y, height = appliedHeight) {
     appliedHeight = height
   } catch { return false }
   lastMove = { x: x, y: y }
+  updateBubbleArea(x, width)
   return true
 }
 function clampWindowToArea() {
@@ -484,7 +522,7 @@ function clampWindowToArea() {
   const [wx, wy] = win.getPosition()
   const [w, h] = winSizeDip()
   const area = screen.getDisplayNearestPoint({ x: wx + w / 2, y: wy + h / 2 }).workArea
-  const nx = Math.round(Math.min(Math.max(wx, area.x), area.x + area.width - w))
+  const nx = clampPetX(wx, area.x, area.width, w)
   const ny = Math.round(Math.min(Math.max(wy, area.y), area.y + area.height - h))
   if (nx !== Math.round(wx) || ny !== Math.round(wy)) setWinPos(nx, ny)
 }
@@ -492,10 +530,13 @@ function clampWindowToArea() {
  *  （用户反馈「桌宠跑到屏幕外」的直接原因：拖拽通道原来没有任何边界钳制。） */
 function virtualDesktopBounds() {
   const ds = screen.getAllDisplays ? screen.getAllDisplays() : [screen.getPrimaryDisplay()]
-  const x = Math.min(...ds.map((d) => d.bounds.x))
-  const y = Math.min(...ds.map((d) => d.bounds.y))
-  const r = Math.max(...ds.map((d) => d.bounds.x + d.bounds.width))
-  const b = Math.max(...ds.map((d) => d.bounds.y + d.bounds.height))
+  // 工作区应在显示器内。Electron 强制 125% 时曾把 bounds 二次缩小，
+  // 此时也要能拖到实际工作区的边缘，定时纠偏同样使用这个范围。
+  const rects = ds.flatMap(d => d.workArea ? [d.bounds, d.workArea] : [d.bounds])
+  const x = Math.min(...rects.map(r => r.x))
+  const y = Math.min(...rects.map(r => r.y))
+  const r = Math.max(...rects.map(rect => rect.x + rect.width))
+  const b = Math.max(...rects.map(rect => rect.y + rect.height))
   return { x, y, w: r - x, h: b - y }
 }
 // 逃生网（自愈「跑到屏幕外」，2026-11-07 改口径）：每 30s 查一次，判定对象改成**可见身体矩形**
@@ -536,7 +577,7 @@ function startThrow(vx, vy) {
   const d0 = virtualDesktopBounds()
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi)
   // 起点也先钳回虚拟桌面（历史 bug 已把桌宠扔出屏时，这一甩自动拉回来）
-  let st = { x: clamp(wx, d0.x, d0.x + d0.w - w0), y: clamp(wy, d0.y, d0.y + d0.h - h0), vx, vy }
+  let st = { x: clampPetX(wx, d0.x, d0.w, w0), y: clamp(wy, d0.y, d0.y + d0.h - h0), vx, vy }
   const ph = effectivePhysics()
   const t0 = Date.now()
   let last = t0
@@ -562,12 +603,13 @@ function startThrow(vx, vy) {
     const [w, h] = winSizeDip()
     const area = screen.getDisplayNearestPoint({ x: cx + w / 2, y: cy + h / 2 }).workArea
     const body = bodyBox(w, h)
+    const span = visibleSpan(w)
     const bounds = physics.throwBounds({
       W: area.width,
       H: area.height,
-      // 左右和底部与拖拽、停稳时使用相同的窗口边界。否则触地后会向上跳
-      // 16 DIP，靠边停下还会横移。顶部仍允许透明的气泡区在屏幕外。
-      bodyW: w,
+      // 与拖动、停稳和定时纠偏共用角色左右轮廓。底边仍以整窗为准，避免落地回跳。
+      bodyW: span.right - span.left,
+      offsetX: span.left,
       bodyH: h - body.offsetY,
       offsetY: body.offsetY,
       areaX: area.x, // 绝对边界（新入参，向后兼容缺省 0）
@@ -729,7 +771,7 @@ function moveWindowTo(getTarget, opts) {
       } else {
         const wantX = x + (Number(target.x) - (x + b.offsetX + b.width / 2))
         const wantY = y + (Number(target.y) - (y + b.offsetY + b.height / 2))
-        gx = Math.round(Math.min(Math.max(wantX, area.x), area.x + area.width - w))
+        gx = clampPetX(wantX, area.x, area.width, w)
         gy = Math.round(Math.min(Math.max(wantY, area.y), area.y + area.height - h))
       }
       const dx = gx - x
@@ -1790,8 +1832,7 @@ ipcMain.on('pet:move', (_e, { x, y }) => {
   if (!win || !Number.isFinite(x) || !Number.isFinite(y)) return
   const [w, h] = winSizeDip()
   const d = virtualDesktopBounds()
-  // 夹进虚拟桌面：窗口整体留在屏幕可及范围里（松手后甩抛/落地再把身体精确夹回工作区）
-  const nx = Math.round(Math.min(Math.max(x, d.x), d.x + d.w - w))
+  const nx = clampPetX(x, d.x, d.w, w)
   const ny = Math.round(Math.min(Math.max(y, d.y), d.y + d.h - h))
   // 丢弃重复坐标：渲染页已按帧合并，但同一位置仍可能连发（对齐后指针抖动等）——重复就不必再动窗口
   // lastMove 由 setWinPos 统一维护（抛掷/行为移动之后也不会变成陈数据）
@@ -1826,7 +1867,9 @@ function endDragSession(isClick) {
   if (!releaseLand) return // 松手落地关：停在哪就在哪（与旧 pet:throw 拦截口径一致）
   const trail = physics.trimTrail(d ? d.trail : [], Date.now())
   const v = isClick && !d.moved ? null : physics.estimateReleaseVelocity(trail, Date.now(), effectivePhysics())
-  startThrow(v ? v.vx : 0, v ? v.vy : 0) // isClick / 温柔放下 = 零初速原地掉落
+  // 指针还在朝屏幕外走、角色却已被边界挡住时，松手不把多余的位移当作反弹初速。
+  const vx = v && Math.sign(v.vx) !== d.edge ? v.vx : 0
+  startThrow(vx, v ? v.vy : 0)
 }
 function dragLoop() {
   const d = drag
@@ -1843,8 +1886,9 @@ function dragLoop() {
   }
   const [w, h] = winSizeDip()
   const dd = virtualDesktopBounds()
-  // 窗口整体留在所有屏并集内（松手后甩抛/落地再把身体精确夹回工作区，与旧 pet:move 同口径）
-  const nx = Math.round(Math.min(Math.max(c.x - d.grabOffset.x, dd.x), dd.x + dd.w - w))
+  const targetX = c.x - d.grabOffset.x
+  const nx = clampPetX(targetX, dd.x, dd.w, w)
+  d.edge = Math.sign(targetX - nx)
   const ny = Math.round(Math.min(Math.max(c.y - d.grabOffset.y, dd.y), dd.y + dd.h - h))
   const key = nx + ',' + ny
   if (key !== d.lastPos) { d.lastPos = key; if (!setWinPos(nx, ny)) { stopDrag(); return } }
@@ -1901,6 +1945,8 @@ ipcMain.on('pet:fit', (_e, baseH) => {
   if (!win || win.isDestroyed()) return
   // 记住「内容需要的基础高度」：applyScale 之后 /config 的 scale 变化时也按它算，别回到 430
   fitBaseH = Math.min(BASE_H, Math.max(REST_H, Math.round(Number(baseH)) || REST_H))
+  if (fitBaseH > REST_H) updateBubbleArea(win.getPosition()[0], winSizeDip()[0])
+  else lastBubbleArea = ''
   applyFitWindow(false)
 })
 ipcMain.handle('pet:screen', () => {
@@ -2497,6 +2543,8 @@ async function houseCommandWhenReady(cmd, { timeoutMs = 8000 } = {}) {
 // ---------- 窗口 / 托盘 ----------
 function createWindow() {
   appliedHeight = BASE_H
+  petSpan = null
+  lastBubbleArea = ''
   win = new BrowserWindow({
     // 窗口 280×430：16(底距) + 240(1:1 素材) + 12(缝) + 154(气泡) + 8(顶距)
     width: 280, height: 430,

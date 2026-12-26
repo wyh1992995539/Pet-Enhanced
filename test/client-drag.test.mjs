@@ -11,7 +11,7 @@ const run = new Function('require', '__dirname', 'process', 'Date', 'setTimeout'
   'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8'))
 
 // 真实客户端通过 IPC、长轮询和虚拟时钟驱动。只模拟 Electron 边界，不读写用户数据。
-async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
+async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds } = {}) {
   let now = 10_000
   const timers = new Set()
   const schedule = (fn, ms) => {
@@ -31,7 +31,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
     now = end
   }
   const area = { x: 0, y: 0, width: 1920, height: 1080 }
-  const display = { bounds: area, workArea: area, scaleFactor: dpi }
+  const display = { bounds: bounds || area, workArea: area, scaleFactor: dpi }
   const cursor = { x: x + 140, y: y + 128 }
   const rect = {}
   const moves = []
@@ -39,6 +39,8 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
   const messages = []
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
   const emit = (name, arg) => ipcMain.emit('pet:' + name, {}, arg)
+  let renderer
+  const reportSpan = (left, right, sender = renderer) => ipcMain.emit('pet:span', { sender }, left, right)
   const electron = {
     ipcMain,
     app: Object.assign(new EventEmitter(), {
@@ -54,6 +56,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
     BrowserWindow: class extends EventEmitter {
       constructor({ width, height }) {
         super()
+        renderer = this.webContents
         Object.assign(rect, { x, y: y + 264 - height, width, height })
       }
       webContents = Object.assign(new EventEmitter(), {
@@ -110,7 +113,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400 } = {}) {
   await flush()
   emit('fit', 264)
   return {
-    rect, cursor, scripts, messages, moves, emit, tick,
+    rect, cursor, scripts, messages, moves, emit, tick, reportSpan,
     async wander() {
       respond(response({ events: [{ type: 'behavior', action: 'wander' }] }))
       await flush()
@@ -180,13 +183,61 @@ test('落地过程和停稳使用同一底边，原地松手不下沉再跳回',
   assert.ok(moves.every(m => m.y === rect.y))
 })
 
-test('靠右甩出时反弹和最终停靠遵守同一右边界', async () => {
+test('首帧尚未上报时，靠右甩出和最终停靠都保留整窗保护', async () => {
   const { moves, emit, tick } = await client({ x: 1637, y: 792 })
   emit('throw', { vx: 850, vy: 500 })
   tick(11_000)
   // 子步可能在同一帧内触边后已经往回走，检查所有实际呈现帧以及反弹方向。
   assert.ok(moves.every(m => m.x + m.width <= 1920))
   assert.ok(moves.at(-1).x < 1637)
+})
+
+for (const side of ['左','右']) {
+  test('页面缩放 70% 时允许透明区域越过' + side + '边，快速松手和落地不再把角色推回', async () => {
+    const { cursor, rect, emit, tick, reportSpan } = await client({dpi: 1.5})
+    // 280 DIP 的窗口内查看 400 CSS 像素。含按压余量的轮廓为 [40,240]，左右留白不同。
+    reportSpan(40/400, 240/400)
+    const target = side === '左' ? -28 : 1920 - 168
+    emit('drag-start')
+    for (let i=0; i<24; i++) {
+      cursor.x += side === '左' ? -40 : 40
+      tick(16)
+    }
+    assert.equal(rect.x, target)
+    emit('drag-end', false)
+    tick(11_000)
+    assert.equal(rect.x, target)
+    assert.equal(rect.y, 816)
+    emit('drag-start')
+    cursor.x += side === '左' ? 60 : -60
+    tick(32)
+    assert.equal(rect.x, target + (side === '左' ? 60 : -60))
+    emit('drag-end', false)
+  })
+}
+
+test('拒绝其他窗口与非法轮廓，不会把桌宠拖出屏幕', async () => {
+  const { emit, rect, reportSpan } = await client()
+  reportSpan(.1, .6, {})
+  reportSpan(0, NaN)
+  reportSpan(.6, .4)
+  reportSpan(-.1, .3)
+  emit('move', { x: 1900, y: 200 })
+  assert.equal(rect.x, 1640)
+})
+
+test('分数缩放下即使显示器报告范围小于工作区，拖动仍能到达工作区右边', async () => {
+  const { emit, rect, reportSpan, cursor, tick } = await client({
+    dpi: 1.25, bounds: { x: 0, y: 0, width: 1536, height: 864 },
+  })
+  reportSpan(.1, .6)
+  emit('drag-start')
+  cursor.x = 1919
+  tick(300)
+  assert.equal(rect.x + 168, 1920)
+  emit('drag-end', false)
+  tick(11_000)
+  assert.equal(rect.x + 168, 1920)
 })
 
 for (const [surface, y, vy] of [['地面', 750, 1800], ['顶部', 64, -1800]]) {
