@@ -61,39 +61,72 @@ export function ribbon(g,x,y,z,scale=1,col=0x368cd1,knot=0xffcd75,theta=0) {
   return r
 }
 function maidBand(g){
-  // 立起的白色褶边与内层深色发箍
-  const p=(u,w=0)=>[Math.sin(u)*(.747+w),Math.cos(u)*(.665+w)-.005,.018+.115*Math.cos(u)]
-  const arc=Array.from({length:25},(_,i)=>p(-1.56+i*3.12/24))
-  tube(g,0x1c2651,arc,.047,46,8)
-  for(let i=0;i<21;i++){
-    const a=(i-10)*.135
-    const fold=group(g,'',...p(a,.027))
-    fold.rotation.z=-a
-    fold.rotation.y=a*.15
-    ball(fold,0xf3cbbc,0,.018,-.022,.093,.099,.038,12)
-    ball(fold,0xf6dadd,0,.022,-.01,.091,.094,.049,14)
-    ball(fold,0xfff4e8,-.009,.037,.008,.083,.078,.043,12)
-    ball(fold,0xe3bcb9,.022,.008,.044,.012,.05,.01,8).rotation.z=.32
-    ball(fold,0xfff9ef,-.018,.05,.044,.037,.043,.016,9)
-    if(i%2===0)ball(fold,0xffd699,0,.1,0,.014,.016,.012,8)
+  // 双层折扇形蕾丝，一条连续的弹性发带压住褶根，内圈用细线锁边。
+  const folds=15
+  function lace(u,t,offset=0){
+    const a=(u-.5)*2.92, f=u*folds*TAU
+    const peak=Math.pow(.5-.5*Math.cos(f),.415)
+    const r=-.015+(.12+.055*peak)*t
+    const fan=.02*Math.sin(3*f+.21)*(.67+.33*t)+.017*Math.cos(f)
+    const z=.035+.111*Math.cos(a)+fan*.83+.034*t*t+offset
+    return [Math.sin(a)*(.744+r),Math.cos(a)*(.671+r)-.011,z]
   }
-  tube(g,0x222957,arc.map(a=>[a[0],a[1]-.011,a[2]+.059]),.032,50,8)
-  tube(g,0x7588be,arc.map(a=>[a[0],a[1]-.007,a[2]+.079]),.012,50,7)
+  const line=(t,d,n=270)=>Array.from({length:n+1},(_,i)=>lace(i/n,t,d))
+  const geo=grid(450,12,(u,t)=>lace(u,t),{wrap:false})
+  painted(geo,(_x,_y,_z,u,t)=>{
+    const a=u*folds*TAU
+    return shade(0xb78290,0xfff9f1,.787+.142*Math.cos(3*a+.21)-.091*Math.cos(a)-.297*(1-t)**3)
+  })
+  mesh(g,geo,mat(0xffffff,{vertexColors:true,side:T.DoubleSide}))
+  tube(g,0x5c4256,line(1,-.007),.006,360,6)
+  tube(g,0xe2babc,line(.988,.001),.009,360,6)
+  tube(g,0xfff5ed,line(.942,.009),.007,340,6)
+  tube(g,0xdab2b5,line(.798,.006),.0036,320,6)
+  for(let i=0;i<folds;i++){
+    for(const k of [-1,1]){
+      const detail=Array.from({length:13},(_,j)=>{
+        const f=j/12, u=(i+.5+k*(.061+.187*Math.sin(f*Math.PI)))/folds
+        return lace(u,.306+.427*f,.009)
+      })
+      tube(g,0xfffaf0,detail,.006,13,5)
+    }
+    const [x,y,z]=lace((i+.5)/folds,.594,.013)
+    ball(g,0xc491a0,x,y,z,.013,.013,.006,8)
+    ball(g,0xffd99c,x,y+.003,z+.004,.009,.009,.006,7)
+  }
+  const arc=Array.from({length:42},(_,i)=>{
+    const a=-1.53+3.06*i/41
+    return [Math.sin(a)*.747,Math.cos(a)*.675-.013,.091+.118*Math.cos(a)]
+  })
+  tube(g,0x161932,arc,.049,65,9)
+  tube(g,0x354482,arc.map(([x,y,z])=>[x,y+.003,z+.031]),.023,65,9)
+  tube(g,0x8494d0,arc.map(([x,y,z])=>[x,y+.012,z+.049]),.007,65,6)
 }
 function fin(g,s) {
-  const root=group(g,'鳍',s*.645,-.132,.106)
-  root.rotation.y=s*.39
-  root.rotation.z=s*-.10
-  sweep(root,0x181e46,[[0,.07,.02,.12,.1],[.17*s,.006,0,.099,.062],[s*.31,-.042,-.02,.05,.034],[s*.436,-.012,-.015,.003]])
-  sweep(root,0x2e447d,[[0,.082,.05,.10,.082],[.17*s,.014,.035,.095,.058],[s*.3,-.035,.028,.036,.02],[s*.414,-.013,0,.003]])
-  for(let i=0;i<4;i++){
-    const a=.026*i
-    sweep(root,0xffefe4,[[s*(.026+a),.01-i*.018,.032,.05,.038],[s*(.14+i*.044),-.116+.004*i,.035,.04,.018],[s*(.21+i*.053),-.104-.017*Math.cos(i),.032,.004]],undefined,10,7)
+  const root=group(g,'鲸鳍',s*.642,-.131,.172)
+  root.rotation.y=s*.317;root.rotation.z=s*-.062
+  const facing=[s*.539,0,1]
+  const feather=(pts,c)=>sweep(root,c,pts.map(([x,y,z,r,b])=>[s*x*1.021,.911*y,z*.59,r,b]),facing,19,11)
+  // 耳鳍向后舒展。侧面能看到弯曲的后缘，白色鳍褶由根部压到尖端。
+  for(let i=3;i>=0;i--){
+    const t=i/3
+    const end=.309+.213*t,back=-.115-.204*t
+    const y=-.166+.047*t**2
+    const pts=[
+      [.047,.012,.045,.045,.048],
+      [.126+.08*t,-.082,-.011-.045*t,.069,.034],
+      [end*.802,y+.007,back*.727,.042,.021],
+      [end,y+.024,back,.003,.003],
+    ]
+    feather(pts,0x716b93)
+    feather(pts.map(([x,h,z,r,b])=>[x,h+.011,z+.021,r*.976,b]),i%2?0xc7d2ec:0xe0e5fa)
   }
-  if(s===1)ribbon(root,-.019,.117,.333,1.009,0x549ad7,0xffc864,.32)
+  const blade=[[0,.082,.016,.126,.103],[.209,.012,-.081,.11,.074],[.395,-.036,-.224,.076,.054],[.541,-.036,-.376,.04,.026],[.659,.012,-.492,.003,.002]]
+  feather(blade,0x171d43)
+  feather(blade.map(([x,y,z,r,d])=>[x*.98,y+.006,z+.018,r*.907,d]),0x31477c)
+  feather([[.116,.113,.033,.019,.013],[.208,.071,-.014,.019,.016],[.353,.003,-.139,.009,.008],[.451,-.007,-.239,.002]],0x475e99)
+  if(s===1)ribbon(root,.006,.115,.295,1.128,0x4599de,0xffcd75,.249)
 }
-
-// 发尖的分缝藏在同一张弧面上，不会在逆光下浮起来。横坐标按弧度，纵坐标按发长。
 function comb(){
   return canvasTexture(2048,1024,(ctx,w,h)=>{
     ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h)

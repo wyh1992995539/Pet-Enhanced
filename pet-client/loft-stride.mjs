@@ -46,7 +46,8 @@ export function stairPose(age,from,to,ascending){
     const lowEnd=p<0
     const z=lowEnd?low[1]+(first-low[1])*smooth(clock/approach):
       last+(high[1]-last)*smooth((clock-approach-stairs.count*period)/depart)
-    return {z,y:lowEnd?0:H,amount:0,step:Math.abs(z-(lowEnd?first:last))*Math.PI/FOOTSTEP*(lowEnd?-1:1)+Math.PI*stairs.count}
+    const amount=lowEnd?smooth(1+(clock-approach)/.246):smooth(1-(clock-approach-stairs.count*period)/.307)
+    return {z,y:lowEnd?0:H,amount,step:Math.abs(z-(lowEnd?first:last))*Math.PI/FOOTSTEP*(lowEnd?-1:1)+Math.PI*stairs.count}
   }
   const shift=smooth((u-.217)/.752)
   const z=first-run*(n+shift)

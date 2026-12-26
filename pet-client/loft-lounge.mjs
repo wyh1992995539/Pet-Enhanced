@@ -1,6 +1,6 @@
 import { T, TAU, v, rng, mesh, mat, block, ball, group, cyl, tube, bar, oval, spin, batch, mix, grid, shade, painted, section, clamp } from './loft-forms.mjs'
 import { oak,honey,lightOak,darkWood,edge,cream,linen,enamel,mist,indigo,ink,brass,pot } from './loft-finish.mjs'
-import { sofa, cafe } from './loft-layout.mjs'
+import { sofa, cafe, puzzleSpot } from './loft-layout.mjs'
 
 // 双面鼓起的软垫。中间饱满，四条边缝合收紧，角部微微翘起。
 export function pillow(g,c,x,y,z,w,h,depth,slant=0,lean=-.164) {
@@ -140,9 +140,11 @@ function coffee(g,f) {
   const {position:q,uv}=o.geometry.attributes
   for(let i=0;i<q.count;i++)uv.setXY(i,q.getX(i)*.64,q.getZ(i))
   o.scale.z=.609
-  const cube=puzzle(p,.168);cube.position.set(-.315,.548,-.051);cube.rotation.y=-.43
+  const cube=puzzle(p,puzzleSpot.size)
+  cube.position.set(puzzleSpot.x-cafe.x,puzzleSpot.y,puzzleSpot.z-cafe.z)
+  cube.rotation.y=puzzleSpot.angle
   batch(cube);cube.userData.moving=true
-  const under=f.shadow(p,-.32,.463,-.05,.354,.317,.37)
+  const under=f.shadow(p,cube.position.x,.463,cube.position.z,.354,.317,.37)
   under.name='魔方投影';under.userData.moving=true
   const b=group(p,'画册',.223,.461,-.046)
   b.rotation.y=.212

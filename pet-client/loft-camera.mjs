@@ -100,6 +100,10 @@ export function createCamera(areas){
       t=preset?.[1]??(motion?.kind==='walk'?.384:.214)
       r=(close?2.18:preset?3.55:3.879)*Math.sqrt(wide)
       tx=x;ty=y+(close?.879:.695);tz=z+.036
+      if(motion?.kind==='collect'){
+        const reach=1-smooth(y/.321)
+        a+=.392*reach;t+=.048*reach;tz+=.069*reach
+      }
       if(subject==='dine'||subject==='desk')ty+=.048
       if(subject==='kitchen')ty+=.036
       if(close&&subject==='bedphone')ty-=.101

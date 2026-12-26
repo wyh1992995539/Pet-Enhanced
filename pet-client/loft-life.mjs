@@ -1,5 +1,5 @@
-import { H,stairs,activity } from './loft-layout.mjs'
-import { FOOTSTEP,flightTime,stairPose } from './loft-stride.mjs'
+import { H,stairs,activity,puzzleSpot,reachSpot } from './loft-layout.mjs'
+import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
 
 const clamp=t=>Math.min(1,Math.max(0,t))
@@ -9,7 +9,7 @@ const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a))
 const angle=(a,b,t)=>a+delta(a,b)*t
 const ground=floor=>(floor-1)*H
 const sameSeat=(a,b)=>a.base&&a.spot===b.spot
-const holding=new Set(['drink','dine','desk','bedphone','cube','kitchen','wardrobe'])
+const holding=new Set(['drink','dine','desk','bedphone','cube','kitchen','wardrobe','balcony'])
 function intent(key){
   const a=activity(key)
   return a?{...a,key}:null
@@ -58,8 +58,9 @@ export class Life {
   get goal(){return this.pending?.key||this.motion?.target?.key||this.key}
   get phase(){return this.motion?.kind||'rest'}
   get stairs(){return this.phase==='stairs'}
-  get canDrag(){return !this.stairs&&this.phase!=='enter'&&this.phase!=='leave'}
+  get canDrag(){return !this.stairs&&!['enter','leave','collect'].includes(this.phase)}
   settle(a) {
+    const pickup=a.key==='cube'&&['enter','handoff'].includes(this.phase)
     if(a.key==='dine')this.lastMeal=this.elapsed
     if(a.key!=='stand'&&this.recent.at(-1)!==a.key){
       this.recent.push(a.key)
@@ -71,6 +72,7 @@ export class Life {
     this.fresh=!!this.motion&&holding.has(a.key)
     this.nap=+(a.key==='sleep');this.walk=0;this.age=0;this.motion=null
     this.next=this.elapsed+(a.key==='sleep'?160:23)+this.random()*45
+    if(pickup)this.transfer(true,a)
   }
   attention(seconds=85) {
     this.hold=Math.max(this.hold,this.elapsed+seconds)
@@ -112,15 +114,47 @@ export class Life {
       this.current=loose(this.floor,this.pos,this.yaw)
       this.motion=null
     }
-    if((this.key==='bedphone'&&a.key==='sleep')||(this.key==='sleep'&&a.key==='bedphone')){
+    if(this.key==='cube'){
+      if(a.key!=='cube')this.transfer(false,a)
+    }else if((this.key==='bedphone'&&a.key==='sleep')||(this.key==='sleep'&&a.key==='bedphone')){
       this.transition(intent('sleep'),a.key==='sleep',a)
       this.motion.sharedBed=true;this.motion.duration=3.218
     }else if(sameSeat(this.current,a)){
       if(this.key!==a.key)this.motion={kind:'handoff',item:this.current,target:a,age:0,duration:.373}
     }
     else if(this.current.base)this.transition(this.current,false,a)
+    else if(this.key==='wardrobe'||this.key==='balcony'){
+      if(this.key!==a.key)this.motion={kind:'release',item:this.current,target:a,age:0,duration:.36}
+    }
     else return this.plan(a)
     return true
+  }
+  transfer(take,target){
+    this.fresh=false
+    this.motion={kind:'collect',take,target,age:0,freeze:this.age,duration:2.28,carry:take?0:1,grasp:take?0:1}
+  }
+  collect(m,dt){
+    // 正放取回，倒放归位。只有双手已经抵达桌面才把魔方移出原位。
+    const t=clamp((m.age+=dt)/m.duration),p=m.take?t:1-t
+    const down=smooth((p-.035)/.246),up=smooth((p-.683)/.269)
+    const across=down-up
+    const a=this.current
+    this.x=mix(a.spot[0],reachSpot[0],across)
+    this.z=mix(a.spot[1],reachSpot[1],across)
+    this.sit=1-smooth(down*1.47)+smooth((up-.32)/.68)
+    m.air=across>=1?0:Math.sin(across*Math.PI)
+    m.anticipation=.32*Math.sin(Math.PI*clamp((p-.237)/.103))**2+
+      .59*Math.sin(Math.PI*clamp((p-.572)/.151))**2
+    this.y=a.base*(1-across)+m.air*(p<.46?.143:.196)
+    m.carry=smooth((p-.472)/.157)
+    m.grasp=smooth((p-.283)/.181)
+    this.age=m.take?0:m.freeze
+    if(t<1)return
+    const next=this.pending||(!m.take?m.target:null)
+    this.pending=null
+    this.settle(m.take?a:intent('sofa'))
+    this.fresh=false
+    if(next)this.request(next,false)
   }
   plan(target){
     const cross=this.floor!==target.floor
@@ -151,7 +185,7 @@ export class Life {
     this.x=stairs.x;this.z=k.z;this.y=k.y
     this.yaw=angle(m.initialYaw,m.to===2?Math.PI:0,smooth(t*19))
     this.stride=k.step;m.stepping=k.amount
-    this.walk=k.amount||Math.min(1,Math.abs(Math.sin(k.step))**.39+.07)
+    this.walk=smooth(m.age/.168)*smooth((flightTime-m.age)/.172)
     this.floor=this.y>=H*.54?2:1
     if(t>=1){
       this.settle(loose(m.to,to,this.yaw))
@@ -209,6 +243,14 @@ export class Life {
         if(!action){this.next=this.elapsed+50;return}
         this.issue(action,false)
       }
+    }else if(m.kind==='collect')this.collect(m,dt)
+    else if(m.kind==='release'){
+      if((m.age+=dt)>=m.duration){
+        const goal=this.pending||m.target
+        this.pending=null
+        this.settle(loose(this.floor,this.pos,this.yaw))
+        this.plan(goal)
+      }
     }else if(m.kind==='handoff'){
       if((m.age+=dt)>=m.duration){
         this.settle(m.target)
@@ -241,15 +283,22 @@ export class Life {
     for(let left=seconds;left>0;left-=1/30)this.advance(Math.min(left,1/30))
   }
   get pose(){
-    if(this.phase==='handoff'||((this.phase==='leave'||this.motion?.sharedBed)&&this.motion.age<.36))return this.key
+    if(this.phase==='collect'||this.phase==='handoff'||this.phase==='release'||((this.phase==='leave'||this.motion?.sharedBed)&&this.motion.age<.36))return this.key
     if(this.motion)return this.walk>.05?'walk':'stand'
     return this.key
   }
   options(){
     const m=this.motion
-    const putAway=this.phase==='leave'||this.phase==='handoff'||m?.sharedBed
+    const putAway=this.phase==='leave'||this.phase==='handoff'||this.phase==='release'||m?.sharedBed
     const weight=this.fresh?smooth(this.age/.49):1
-    return {step:this.stride,walk:this.walk,nap:this.nap,sit:this.sit,time:this.elapsed,
+    let puzzle
+    if(m?.kind==='collect'){
+      const c=Math.cos(this.yaw),s=Math.sin(this.yaw)
+      const x=(puzzleSpot.x-this.x)/PET_SCALE,z=(puzzleSpot.z-this.z)/PET_SCALE
+      puzzle={x:x*c-z*s,y:(puzzleSpot.y-this.y)/PET_SCALE,z:x*s+z*c,yaw:puzzleSpot.angle-this.yaw,
+        size:puzzleSpot.size/PET_SCALE,carry:m.carry,grasp:m.grasp,clear:smooth((this.y-.04)/.159)}
+    }
+    return {step:this.stride,walk:this.walk,nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,
       hold:weight*(putAway?smooth(1-m.age/.36):1),air:m?.air??0,
       brace:m?.shuffle??0,push:m?.push??0,rock:m?.rock??0,crouch:m?.anticipation??0,
       climb:this.motion?.stepping??0,ascending:this.motion?.to===2,

@@ -6,6 +6,9 @@ export const sofa = { x:-.94, z:.51, angle:.16, w:2.83, d:1.04 }
 export const dining = { x:3.12, z:1.45, w:1.91, d:1.18 }
 export const bed = { x:.54,z:-1.45, w:2.81,d:3.55 }
 export const cafe = { x:-.33,z:1.954, w:1.47,d:.868 }
+// 桌角的魔方与她落脚的空隙共用一个基准，抓取时两手不需要隔空取物。
+export const puzzleSpot = { x:cafe.x-.33,y:.546,z:cafe.z-.228,angle:-.254,size:.168 }
+export const reachSpot = [puzzleSpot.x-.364*Math.sin(sofa.angle),puzzleSpot.z-.364*Math.cos(sofa.angle)]
 export const island = {x:-2.14,z:-1.431,w:2.36,d:.824}
 export const desk = {x:5.18,z:-1.34,w:.823,d:2.469}
 export function localXZ(item,x,z){

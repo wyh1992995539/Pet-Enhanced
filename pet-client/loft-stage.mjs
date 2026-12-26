@@ -148,27 +148,17 @@ export function createStage(canvas,initial={}){
     state.pitch=clamp((w*2-1+h.y)*.209,-.146,.174)
     return picking.intersect(u,w)
   }
-  // 茶几和掌心使用同一顺序的贴纸。拿起与放下时把两端转换到胸骨坐标系，
-  // 沿着小弧线交接，顶层也保持上一次已经拧好的朝向。
+  // 取放时只传递顶层转角。桌面与双手的位置交接由角色解算器处理。
   const puzzleLayer=room.puzzle.getObjectByName('魔方顶层')
   let startingAngle=null
   function placePuzzle(action,amount){
     if(action!=='cube'){startingAngle=null;return}
-    const {cube,layer}=pet.props
+    const {layer}=pet.props
     startingAngle??=puzzleLayer.rotation.y
     layer.rotation.y+=startingAngle
-    const snapped=Math.round(layer.rotation.y/(Math.PI/2))%4*(Math.PI/2)
-    puzzleLayer.rotation.y=snapped
-    if(amount>=1)return
-    const to=pet.chest.worldToLocal(room.puzzle.getWorldPosition(v()))
-    const q=pet.chest.getWorldQuaternion(new T.Quaternion()).invert()
-    q.multiply(room.puzzle.getWorldQuaternion(new T.Quaternion()))
-    cube.position.lerp(to,1-amount)
-    cube.position.y+=Math.sin(amount*Math.PI)*.249
-    cube.quaternion.slerp(q,1-amount)
-    cube.scale.setScalar(mix(.168/(.336*PET_SCALE),1,amount))
-    cube.visible=true
-    layer.rotation.y=mix(Math.round(layer.rotation.y/(Math.PI/2))*(Math.PI/2),layer.rotation.y,amount)
+    const snapped=Math.round(layer.rotation.y/(Math.PI/2))*(Math.PI/2)
+    puzzleLayer.rotation.y=snapped%(Math.PI*2)
+    layer.rotation.y=mix(snapped,layer.rotation.y,amount)
   }
   function frame(dt=0){
     elapsed+=dt
@@ -189,7 +179,7 @@ export function createStage(canvas,initial={}){
     const spin=drag||rig.faceToward==null?0:rig.faceToward-yaw
     lastTurn+=Math.atan2(Math.sin(spin-lastTurn),Math.cos(spin-lastTurn))*(dt?1-Math.exp(-dt*9):1)
     pet.root.rotation.y=drag?rig.yaw:yaw+lastTurn
-    placePuzzle(action,extra.hold??1)
+    placePuzzle(action,extra.puzzle?.carry??1)
     const floorY=(life.floor-1)*H
     const seat=sit||nap||pose==='kitchen'
     room.shadow(x,life.stairs?y+.026:seat?y+(pose==='kitchen'?.003:.221):floorY+.034,z,action)

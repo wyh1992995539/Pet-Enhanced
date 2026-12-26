@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readdirSync,readFileSync } from 'node:fs'
-import { H,activity,known,stairs } from '../pet-client/loft-layout.mjs'
+import { H,activity,known,stairs,puzzleSpot,reachSpot } from '../pet-client/loft-layout.mjs'
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
 import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime } from '../pet-client/loft-stride.mjs'
@@ -136,6 +136,62 @@ test('正反方向在同一条楼梯轨迹，逐级触及踏面中心',()=>{
     if(Math.abs(a.y-H*n/stairs.count)<.014&&Math.abs(a.z-(stairs.start-step*(n-.5)))<.018)touched.add(n)
   }
   for(let i=1;i<=stairs.count;i++)assert.ok(touched.has(i),'楼梯第 '+i+' 级')
+})
+
+test('双手从茶几取放魔方，在两次落座间只交接一次物件',()=>{
+  const l=new Life({initial:'sofa',auto:false})
+  for(const key of ['cube','sofa']){
+    assert.ok(l.issue(key))
+    let sawTable=false,gripped=false,carried=false,samples=0,last
+    for(let i=0;i<340&&l.motion;i++){
+      l.tick(1/60)
+      const p=l.options().puzzle
+      if(l.phase!=='collect'){assert.equal(p,undefined);continue}
+      assert.equal(l.canDrag,false)
+      assert.equal(l.pose,'cube')
+      assert.ok(l.y>=0&&l.sit>=0&&l.sit<=1)
+      const x=l.x+PET_SCALE*(Math.cos(l.yaw)*p.x+Math.sin(l.yaw)*p.z)
+      const z=l.z+PET_SCALE*(Math.cos(l.yaw)*p.z-Math.sin(l.yaw)*p.x)
+      assert.ok(Math.hypot(x-puzzleSpot.x,z-puzzleSpot.z,p.y*PET_SCALE+l.y-puzzleSpot.y)<1e-6)
+      if(p.carry>0)assert.equal(p.grasp,1,'物件离桌时手应在物件上')
+      if(p.carry===0&&p.grasp===1)gripped=true
+      if(p.carry===1&&l.y===0)carried=true
+      if(l.y===0){assert.ok(Math.hypot(l.x-reachSpot[0],l.z-reachSpot[1])<.001);sawTable=true}
+      if(last!=null)assert.ok(key==='cube'?last<=p.carry:last>=p.carry)
+      last=p.carry;samples++
+    }
+    assert.ok(sawTable&&gripped&&carried&&samples>120)
+    assert.equal(l.key,key);assert.equal(l.sit,1);assert.equal(l.canDrag,true)
+  }
+})
+
+test('换活动时先把魔方放回，期间只执行最后一条安排',()=>{
+  const l=new Life({initial:'cube',auto:false})
+  l.issue('dine');l.tick(.436)
+  assert.equal(l.phase,'collect')
+  assert.equal(l.drop(0,0),false)
+  l.issue('bedphone');l.issue('desk')
+  assert.equal(l.goal,'desk')
+  finish(l)
+  assert.equal(l.key,'desk');assert.equal(l.pending,null)
+  l.issue('cube')
+  for(let i=0;i<600&&l.phase!=='collect';i++)l.tick(.05)
+  assert.equal(l.phase,'collect')
+  l.issue('sofa');finish(l)
+  assert.equal(l.key,'sofa');assert.equal(l.options().puzzle,undefined)
+})
+
+test('窗边与镜前先收回手势，面向下一项活动后再起步',()=>{
+  for(const initial of ['wardrobe','balcony']){
+    const l=new Life({initial,auto:false})
+    l.issue('drink')
+    assert.equal(l.phase,'release')
+    assert.equal(l.pose,initial)
+    assert.equal(l.options().hold,1)
+    l.tick(.18)
+    assert.ok(Math.abs(l.options().hold-.5)<.001)
+    l.issue('dine');finish(l);assert.equal(l.key,'dine')
+  }
 })
 
 test('床边看手机和入睡之间直接收放被子，双向切换无需下床',()=>{
