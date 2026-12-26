@@ -26,8 +26,8 @@ contextBridge.exposeInMainWorld('petBridge', {
   /** 窗口贴合内容：渲染页按「气泡是否显示/气泡实际高度」上报需要的基础高度（缩放前 px），
    *  主进程按当前倍率换算后向上长高/向下缩回，避免 430 高的透明空白常驻（底边不动，桌宠不跳）。 */
   fitWindow: (baseH) => ipcRenderer.send('pet:fit', Number(baseH) || 0),
-  // 相对于渲染页宽度的比例。页面缩放和系统缩放可以不同。
-  reportSpan: (left, right) => ipcRenderer.send('pet:span', left, right),
+  // 左右边缘按视口宽度归一化，头顶按视口高度归一化。页面缩放和系统缩放可以不同。
+  reportSpan: (left, right, top) => ipcRenderer.send('pet:span', left, right, top),
   onBubbleArea: (fn) => ipcRenderer.on('pet:bubble-area', (_e, left, right) => fn(left, right)),
   /** 命中检测上报：true=悬停在宠物/气泡上（窗口恢复交互），false=在透明区（点击穿透）。 */
   setHit: (hit) => ipcRenderer.send('pet:hit', Boolean(hit)),

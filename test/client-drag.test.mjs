@@ -8,7 +8,7 @@ import { setImmediate as flush } from 'node:timers/promises'
 const main = new URL('../pet-client/main.js', import.meta.url)
 const require = createRequire(main)
 const run = new Function('require', '__dirname', 'process', 'Date', 'setTimeout', 'clearTimeout',
-  'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8'))
+  'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8') + '\nreturn cloudLayout')
 
 // 真实客户端通过 IPC、长轮询和虚拟时钟驱动。只模拟 Electron 边界，不读写用户数据。
 async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, config = {} } = {}) {
@@ -46,7 +46,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
   const emit = (name, arg) => ipcMain.emit('pet:' + name, {}, arg)
   let renderer, window
-  const reportSpan = (left, right, sender = renderer) => ipcMain.emit('pet:span', { sender }, left, right)
+  const reportSpan = (left, right, sender = renderer, top) => ipcMain.emit('pet:span', { sender }, left, right, top)
   const electron = {
     ipcMain,
     app: Object.assign(new EventEmitter(), {
@@ -124,7 +124,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     if (ms === 400) sampleCursor = fn
     return {}
   }
-  run(load, 'app', proc, class extends Date { static now() { return now } },
+  const cloudLayout = run(load, 'app', proc, class extends Date { static now() { return now } },
     schedule, task => timers.delete(task), interval, () => {}, fetch)
   await flush()
   emit('fit', 264)
@@ -136,13 +136,50 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     await flush()
   }
   return {
-    rect, cursor, scripts, messages, moves, emit, tick, reportSpan, window, posts, events, commands,
+    rect, cursor, scripts, messages, moves, emit, tick, reportSpan, cloudLayout, window, posts, events, commands,
     helperReady: async () => { helper.stdout.emit('data', 'READY'); await flush() },
     wander: () => events({ type: 'behavior', action: 'wander' }),
     stall: ms => { now += ms },
     sample(ms, x = cursor.x) { now += ms; cursor.x = x; sampleCursor() },
   }
 }
+
+test('70% 页面缩放时三种紧凑云朵贴合实际头顶，拖动时仍然居中', async () => {
+  const { cloudLayout, rect, reportSpan, window } = await client({ dpi: 1.5 })
+  reportSpan(.1, .6, undefined, 85 / 264)
+  for (const [mode, maxWidth, maxHeight] of [['chat', 370, 255], ['voice', 280, 160], ['bubble', 255, 150]]) {
+    window.setPosition(rect.x + 3, rect.y + 5)
+    const { above, bounds, anchor } = cloudLayout(mode)
+    assert.ok(above && bounds.width <= maxWidth && bounds.height <= maxHeight)
+    assert.equal(bounds.y + bounds.height, rect.y + 85)
+    assert.equal(bounds.x + bounds.width / 2, rect.x + 98)
+    assert.equal(anchor, .5)
+  }
+})
+
+test('云朵定位兼容旧版轮廓，拒绝其他窗口和无效头顶坐标', async () => {
+  const { cloudLayout, rect, reportSpan } = await client()
+  for (const top of [undefined, NaN, Infinity, -1, 1, '0.3']) {
+    reportSpan(.1, .6, undefined, top)
+    reportSpan(.2, .8, {}, .5)
+    const { bounds } = cloudLayout('chat')
+    assert.equal(bounds.x + bounds.width / 2, rect.x + 98)
+    assert.equal(bounds.y + bounds.height, rect.y + 8)
+  }
+})
+
+test('顶部空间不足时云朵紧邻可见轮廓，靠屏幕两侧时避让角色', async () => {
+  const { cloudLayout, rect, reportSpan, window } = await client({ x: 0, y: 0 })
+  reportSpan(.1, .6, undefined, 85 / 264)
+  for (const x of [0, 1620]) {
+    window.setPosition(x, 0)
+    const { bounds, above } = cloudLayout('chat')
+    assert.equal(above, false)
+    if (x === 0) assert.equal(bounds.x, rect.x + 168)
+    else assert.equal(bounds.x + bounds.width, rect.x + 28)
+    assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 1920)
+  }
+})
 
 test('单次进入角色后指针不动，轮询超过两秒仍可摸摸，并遵守 30 秒冷却', async () => {
   const c = await client()

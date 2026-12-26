@@ -455,10 +455,10 @@ function updateBubbleArea(x, w) {
   lastBubbleArea = key
   win.webContents.send('pet:bubble-area', left, right)
 }
-ipcMain.on('pet:span', (e, left, right) => {
+ipcMain.on('pet:span', (e, left, right, top) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents) return
   if (!Number.isFinite(left) || !Number.isFinite(right) || left < 0 || right > 1 || right <= left) return
-  petSpan = { left, right }
+  petSpan = { left, right, top: Number.isFinite(top) && top >= 0 && top < 1 ? top : null }
   const [w] = winSizeDip()
   const [x, y] = win.getPosition()
   if (!drag && !thrower) {
@@ -466,6 +466,7 @@ ipcMain.on('pet:span', (e, left, right) => {
     const nx = clampPetX(x, d.x, d.w, w)
     if (nx !== x) { setWinPos(nx, y); return }
   }
+  if (chatWin) positionChatWin()
   updateBubbleArea(x, w)
 })
 /** 可见身体（#stage）在窗口内的盒子：offsetX/offsetY 是身体左上角相对窗口左上角的偏移。
@@ -2185,23 +2186,26 @@ function reportChatState() {
 function cloudLayout(mode) {
   const [pw, ph] = winSizeDip()
   const [px, py] = win.getPosition()
-  const mid = Math.round(px + pw / 2)
-  const head = Math.round(py + ph - (REST_H - 8) * curScale)
+  // 页面保存的缩放可能与角色倍率不同，用裁切后的可见轮廓贴近头顶。
+  // 首帧尚未上报或旧页面只有水平轮廓时，沿用舞台高度。
+  const { left, right } = visibleSpan(pw)
+  const mid = Math.round(px + (left + right) / 2)
+  // Windows 分数缩放会向外取整窗口高度，头顶的 Y 坐标取较小整数，避免侵入角色。
+  const head = py + (petSpan?.top != null ? Math.floor(ph * petSpan.top) : ph - Math.round((REST_H - 8) * curScale))
   const area = screen.getDisplayNearestPoint({ x: mid, y: Math.round((head + py + ph) / 2) }).workArea
   const margin = 5
   const minX = area.x + margin, maxX = area.x + area.width - margin
   const minY = area.y + margin, maxY = area.y + area.height - margin
-  const { left, right } = visibleSpan(pw)
-  const [w, h] = mode === 'chat' ? [468, 324] : mode === 'voice' ? [338, 198]
-    : [320, 186 + Math.min(96, Math.max(0, Math.ceil((cloudNote?.text.length || 0) / 13) - 2) * 24)]
+  const [w, h] = mode === 'chat' ? [364, 250] : mode === 'voice' ? [276, 158]
+    : [250, 144 + Math.min(66, Math.max(0, Math.ceil((cloudNote?.text.length || 0) / 10) - 2) * 22)]
   const width = Math.min(w, maxX - minX)
   const height = Math.min(h, maxY - minY)
   let x = mid - width / 2, y = head - height
   let above = true
   if (y < minY) {
     above = false
-    const leftX = px + left - width - 6
-    const rightX = px + right + 6
+    const leftX = px + left - width
+    const rightX = px + right
     if (leftX >= minX || rightX + width <= maxX) {
       x = leftX >= minX ? leftX : rightX
       y = head + (py + ph - head - height) / 2

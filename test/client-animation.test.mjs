@@ -52,7 +52,7 @@ function renderer(t) {
   const api = new EventTarget()
   page.runInNewContext({
     window: api, document: Object.assign(new EventTarget(), { getElementById }),
-    innerWidth: 280, Date, setTimeout, clearTimeout, requestAnimationFrame() {},
+    innerWidth: 280, innerHeight: 264, Date, setTimeout, clearTimeout, requestAnimationFrame() {},
   })
   api.__setPack(pack)
   playing()

@@ -100,14 +100,15 @@
   // 不读每帧的 transform，避免捏压、反弹或动画切换时边界跟着抖动。
   let silhouette = null
   function reportSpan() {
-    if (!innerWidth) return
+    if (!innerWidth || !innerHeight) return
     const box = video.style.display === 'none' && pet.style.display !== 'none'
-      ? { left: pet.offsetLeft, width: pet.offsetWidth }
-      : silhouette || { left: 0, width: stage.offsetWidth }
+      ? { left: pet.offsetLeft, width: pet.offsetWidth, top: pet.offsetTop }
+      : silhouette || { left: 0, width: stage.offsetWidth, top: 0 }
     const left = stage.offsetLeft + box.left
     const pad = box.width * .015 + 1 // 给拖动时 1.03 倍的横向形变留出空间
     window.petBridge?.reportSpan?.(Math.max(0, (left - pad) / innerWidth),
-      Math.min(1, (left + box.width + pad) / innerWidth))
+      Math.min(1, (left + box.width + pad) / innerWidth),
+      Math.max(0, (stage.offsetTop + box.top) / innerHeight))
   }
   window.addEventListener('resize', reportSpan)
   function detectCharBox() {
@@ -143,7 +144,8 @@
     const STAGE_W = 240, STAGE_H = 240 // 与 CSS #stage 一致
     const k = Math.min(STAGE_H / bb.h, STAGE_W / bb.w) // 人物填满舞台高的缩放（本来就宽就按宽收）
     if (k <= (240 / bb.vw) * 1.08) {
-      silhouette = { left: bb.x0 * STAGE_W / bb.vw, width: bb.w * STAGE_W / bb.vw }
+      const scale = STAGE_W / bb.vw
+      silhouette = { left: bb.x0 * scale, width: bb.w * scale, top: STAGE_H - (bb.vh - bb.y0) * scale }
       cropDone = true
       reportSpan()
       return
@@ -154,7 +156,7 @@
     video.style.transformOrigin = ((bb.x0 + bb.w / 2) * k) + 'px ' + ((bb.y0 + bb.h) * k) + 'px'
     video.style.left = (STAGE_W / 2 - (bb.x0 + bb.w / 2) * k) + 'px'
     video.style.bottom = (-(bb.vh - (bb.y0 + bb.h)) * k) + 'px' // 人物底边贴舞台底
-    silhouette = { left: (STAGE_W - bb.w * k) / 2, width: bb.w * k }
+    silhouette = { left: (STAGE_W - bb.w * k) / 2, width: bb.w * k, top: STAGE_H - bb.h * k }
     cropDone = true
     reportSpan()
   }
