@@ -179,6 +179,8 @@ let curScale = 1
 // 刚缩掉的上方空白又被加回来（实测过：窗口先 290 后跳回 473）。
 const REST_H = 264 // 16(底距)+240(舞台)+8(顶距)
 let fitBaseH = REST_H
+// 拖动期间气泡可能另报新高度。在真正调整窗口前，位置更新沿用已应用的高度。
+let appliedHeight = BASE_H
 // 松手后落地开关（服务端 /config 的 releaseLand）：开 = 按甩出速度抛出去并落回地面（原行为）；
 // 关 = 拖到哪松手就停在哪（不抛也不落，连「温柔放下」的原地掉落也一并停掉）。
 // 拦截点放主进程 pet:throw 一处：渲染页的甩抛（pet:throw）和原地掉落（throwWith(0,0)）都走这条通道。
@@ -200,9 +202,7 @@ function applyScale(s) {
   if (Math.abs(v - curScale) < 0.01) return
   curScale = v
   try {
-    win.setResizable(true) // 创建时是 resizable:false，编程改尺寸前临时放开
     setSizeDip(Math.round(BASE_W * v), Math.round(fitBaseH * v)) // 高度跟当前贴合值走，别按 430 撑回原样
-    win.setResizable(false)
     win.webContents.setZoomFactor(v)
   } catch {}
 }
@@ -423,18 +423,24 @@ function setSizeDip(w, h) {
   try {
     win.setResizable(true) // 创建时是 resizable:false，编程改尺寸前临时放开
     win.setSize(Math.round(w * sizeK), Math.round(h * sizeK))
-    win.setResizable(false)
+    appliedHeight = h
     const read = win.getSize()
     if (read && read.length >= 2 && Math.abs(read[0] - Math.round(w * sizeK)) > 2) {
       sizeK = Math.min(4, Math.max(1, read[0] / Math.max(1, w)))
     }
-  } catch {}
+  } catch {} finally {
+    try { win.setResizable(false) } catch {}
+  }
 }
 /** 读窗口尺寸并换算回「DIP 意图尺寸」（round 到整数）：所有 getSize 的消费点必须走这里。 */
 function winSizeDip() {
   if (!win || win.isDestroyed()) return [BASE_W, fitBaseH]
   const s = win.getSize()
-  return [Math.round((s[0] || 0) / sizeK), Math.round((s[1] || 0) / sizeK)]
+  const w = Math.round((s[0] || 0) / sizeK)
+  const h = Math.round((s[1] || 0) / sizeK)
+  const expectedW = Math.round(BASE_W * curScale)
+  // 分数缩放下回读矩形向外取整。小误差不应改变下一帧的边界或脚底位置。
+  return [Math.abs(w - expectedW) <= 2 ? expectedW : w, Math.abs(h - appliedHeight) <= 2 ? appliedHeight : h]
 }
 /** 可见身体（#stage）在窗口内的盒子：offsetX/offsetY 是身体左上角相对窗口左上角的偏移。
  *  入参 w/h 必须是 winSizeDip() 的 DIP 意图尺寸。
@@ -461,9 +467,15 @@ function stopThrow() {
 // 挪走后再拖回同一坐标，第一下会被当成重复吞掉（一期审查指出）；所以所有挪窗口的路统一走这里，
 // 基线永远跟真实位置一致。返回 false = 窗口没了/参数异常，调用方自己决定收尾。
 let lastMove = null
-function setWinPos(x, y) {
+function setWinPos(x, y, height = appliedHeight) {
   if (!win || win.isDestroyed()) return false
-  try { win.setPosition(x, y) } catch { return false }
+  // Windows 150% 下 Electron 45 的 setPosition 会沿用向外取整的上帧宽高，
+  // 每次挪窗都可能再长 1 DIP，右边界因此向左退。用设计尺寸一次写入整个矩形。
+  const width = Math.round(BASE_W * curScale)
+  try {
+    win.setBounds({ x, y, width: Math.round(width * sizeK), height: Math.round(height * sizeK) })
+    appliedHeight = height
+  } catch { return false }
   lastMove = { x: x, y: y }
   return true
 }
@@ -571,7 +583,7 @@ function startThrow(vx, vy) {
       else if (st.x > bounds.maxX) { st.x = bounds.maxX; st.vx = 0 }
       if (st.y < bounds.minY) { st.y = bounds.minY; st.vy = 0 }
       else if (st.y > bounds.maxY) { st.y = bounds.maxY; st.vy = 0 }
-      if (st.bounced && st.vy > 0) impact = Math.max(impact, Math.abs(st.vy))
+      impact = Math.max(impact, st.groundImpact)
       if (st.atRest) break
     }
     // 超时兜底也用当帧 bounds：直接贴到当帧地面（旧实现按首帧 area，跨屏后会把 y 钉错地方）
@@ -608,9 +620,9 @@ const MOVE_FRAME_MS = 16 // ≈60fps
 const MOVE_SPEED_PX_S = 50         // 默认速度 = 散步（只有 wander 用它，其余动作由 behavior.js 传 150）
 // 注意：真正跑动的速度都在 behavior.js 的 THRESHOLDS：RUN 150 / WANDER 50 / 叼鼠标 400·250。
 const MOVE_MAX_MS = 90_000         // 单次移动兜底：50px/s 走满 3840 宽屏 ≈77s，留余量
-let mover = null // 行为移动循环定时器句柄（非空 = 正在移动）
+let mover = null // 中断行为移动时同时结束动画、释放指针并通知行为执行器。
 function stopMover() {
-  if (mover) { clearTimeout(mover); mover = null }
+  if (mover) mover.cancel()
 }
 // 跑动动画：移动期间循环播「原地漂浮踏步」，停下/被甩飞时收。渲染页里做循环（见 index.html）。
 // 为什么要在主进程解析：渲染页的素材表键是**文件 id**（anim-021），中文名只存在于 manifest；
@@ -663,7 +675,7 @@ function stepToward(from, to, speedPxS, dtMs) {
 }
 function moveWindowTo(getTarget, opts) {
   const o = opts || {}
-  if (!win || win.isDestroyed()) return Promise.resolve(false)
+  if (drag || !win || win.isDestroyed()) return Promise.resolve(false)
   stopThrow() // 与甩抛互斥
   if (o.carry) ensureCursorHelper() // 叼鼠标：提前把光标助手叫醒（首次编译要 ~1s，别等第一帧）
   const t0 = Date.now()
@@ -682,15 +694,19 @@ function moveWindowTo(getTarget, opts) {
     let curX = null
     let curY = null
     let animOn = false // 只在真的开始位移后才起跑动动画（原地不动不该踏步）
+    const motion = { timer: null, cancel: () => done(false) }
+    mover = motion
     const done = (ok) => {
-      stopMover()
+      if (mover !== motion) return
+      clearTimeout(motion.timer)
+      mover = null
       debugIconLog({ kind: 'move', phase: 'done', ok, elapsed: Date.now() - t0 })
       if (animOn) { animOn = false; stopMoveAnim() }
       if (o.carry) releaseCursorClip() // 松口：无论怎么结束，都必须放开鼠标裁剪区
       resolve(ok)
     }
     const step = () => {
-      mover = null
+      if (mover !== motion) return
       if (!win || win.isDestroyed()) { debugIconLog({ kind: 'move', phase: 'abort', why: 'win-gone' }); return done(false) }
       const target = getTarget()
       if (!target) { debugIconLog({ kind: 'move', phase: 'abort', why: 'target-null' }); return done(false) }
@@ -754,9 +770,9 @@ function moveWindowTo(getTarget, opts) {
       // 叼着鼠标走（steal_cursor 阶段②）：每帧把指针钉在身体中心并夹住裁剪区，
       // 于是「桌宠和鼠标一起动」且用户中途拽不出去（不会出现闪回）。
       if (o.carry) pinCursorAtDip(nx + b.offsetX + b.width / 2, ny + b.offsetY + b.height / 2)
-      mover = setTimeout(step, MOVE_FRAME_MS)
+      motion.timer = setTimeout(step, MOVE_FRAME_MS)
     }
-    mover = setTimeout(step, MOVE_FRAME_MS)
+    motion.timer = setTimeout(step, MOVE_FRAME_MS)
   })
 }
 // ---------- 原生 SetCursorPos 双路径（鼠标动作）：先试 koffi（动态 require，顶层不 import），
@@ -1738,6 +1754,7 @@ function react(kind, run, detail) {
 }
 setInterval(() => {
   if (!behaviorCfg.enabled) return
+  if (drag) { cursorSamples = []; lastCursorMoveAt = Date.now(); return }
   if (focusOn) { cursorSamples = []; return } // 专注模式：整个反应层暂停
   if (!win || win.isDestroyed()) return
   let p = null
@@ -1768,6 +1785,7 @@ setInterval(() => {
 
 // ---------- IPC（渲染页拖拽/甩抛 → 主进程） ----------
 ipcMain.on('pet:move', (_e, { x, y }) => {
+  if (drag) return
   stopThrow()
   if (!win || !Number.isFinite(x) || !Number.isFinite(y)) return
   const [w, h] = winSizeDip()
@@ -1803,11 +1821,12 @@ function endDragSession(isClick) {
   stopDrag()
   if (!d) return // 孤立 drag-end（异常路径/没发生过拖拽）：不做任何收尾，更不能原地掉落
   if (!win || win.isDestroyed()) return
+  // 先补上拖动期间暂缓的气泡尺寸，再从当前脚底位置初始化抛物线。关闭落地也须补贴。
+  applyFitWindow(true)
   if (!releaseLand) return // 松手落地关：停在哪就在哪（与旧 pet:throw 拦截口径一致）
   const trail = physics.trimTrail(d ? d.trail : [], Date.now())
-  const v = isClick ? null : physics.estimateReleaseVelocity(trail, Date.now(), effectivePhysics())
+  const v = isClick && !d.moved ? null : physics.estimateReleaseVelocity(trail, Date.now(), effectivePhysics())
   startThrow(v ? v.vx : 0, v ? v.vy : 0) // isClick / 温柔放下 = 零初速原地掉落
-  applyFitWindow(true) // 收尾再贴：拖拽期间被跳过的窗高调整在这里补上（force，甩抛循环会逐帧重算 bounds 跟上）
 }
 function dragLoop() {
   const d = drag
@@ -1817,6 +1836,11 @@ function dragLoop() {
   try { c = screen.getCursorScreenPoint() } catch { c = null }
   if (!c) { stopDrag(); return } // 拿不到光标（罕见）：放弃拖拽，别空转
   const now = Date.now()
+  // 窗口跟随鼠标时，渲染页的局部坐标几乎不变。越过阈值时只发一次信号。
+  if (!d.moved && Math.hypot(c.x - d.start.x, c.y - d.start.y) >= 6) {
+    d.moved = true
+    win.webContents.send('pet:dragged')
+  }
   const [w, h] = winSizeDip()
   const dd = virtualDesktopBounds()
   // 窗口整体留在所有屏并集内（松手后甩抛/落地再把身体精确夹回工作区，与旧 pet:move 同口径）
@@ -1837,7 +1861,7 @@ ipcMain.on('pet:drag-start', () => {
   let c = null
   try { c = screen.getCursorScreenPoint() } catch { return }
   const [wx, wy] = win.getPosition()
-  drag = { grabOffset: { x: c.x - wx, y: c.y - wy }, trail: [], lastPos: '', timer: null, lastSeen: Date.now() }
+  drag = { start: c, moved: false, grabOffset: { x: c.x - wx, y: c.y - wy }, trail: [], lastPos: '', timer: null, lastSeen: Date.now() }
   dragLoop()
 })
 ipcMain.on('pet:drag-move', () => { if (drag) drag.lastSeen = Date.now() }) // 心跳：无坐标，只证明指针还按着
@@ -1868,17 +1892,10 @@ function applyFitWindow(force) {
   const minH = Math.round(REST_H * curScale)  // 气泡收起：16(底距)+240(舞台)+8(顶距)
   const maxH = Math.round(BASE_H * curScale)   // 兜底上限：6 行长文本也放得下
   const h = Math.min(maxH, Math.max(minH, Math.round(fitBaseH * curScale))) // DIP 意图，setSizeDip 负责换算
-  const [w, oldH] = winSizeDip()
+  const [, oldH] = winSizeDip()
   if (h === oldH) return
-  try {
-    const [, y] = win.getPosition()
-    setSizeDip(w, h)
-    const ny = y + oldH - h // 高度差全补在 y 上 = 底边钉住
-    win.setPosition(win.getPosition()[0], ny)
-    // 窗口位置变了，移动基线也要跟上：不然拖拽去重拿陈基线会把第一帧当「重复坐标」吞掉
-    lastMove = { x: win.getPosition()[0], y: ny }
-    win.setResizable(false)
-  } catch {}
+  const [x, y] = win.getPosition()
+  setWinPos(x, y + oldH - h, h)
 }
 ipcMain.on('pet:fit', (_e, baseH) => {
   if (!win || win.isDestroyed()) return
@@ -2456,7 +2473,7 @@ function showPetFromHouse(point) {
         const area = screen.getDisplayNearestPoint(point).workArea
         const x = Math.round(Math.min(Math.max(point.x - w / 2, area.x), area.x + area.width - w))
         const y = Math.round(Math.min(Math.max(point.y - h / 2, area.y), area.y + area.height - h))
-        win.setPosition(x, y)
+        setWinPos(x, y)
       }
       clampWindowToArea()
       win.show()
@@ -2479,6 +2496,7 @@ async function houseCommandWhenReady(cmd, { timeoutMs = 8000 } = {}) {
 
 // ---------- 窗口 / 托盘 ----------
 function createWindow() {
+  appliedHeight = BASE_H
   win = new BrowserWindow({
     // 窗口 280×430：16(底距) + 240(1:1 素材) + 12(缝) + 154(气泡) + 8(顶距)
     width: 280, height: 430,

@@ -33,14 +33,9 @@
     transform-origin: 50% 100%; /* 原来只挂在 .squashing 上，2026-11-07 挪成常态：hold 微捏/落地挤压共用同一原点 */
     transition: transform .05s ease-out; }
   #anim.squashing { transform-origin: 50% 100%; }
-  /* 按住微捏（hold-squash，2026-11-07 新增）：pointerdown 起人物被捏扁（下压 50%、横鼓 8%；
-     少爷实测反馈：要扁一半、按下和恢复都要在 ~50ms 内完成——调过两轮：
-     .94/1.03+.16s → .88/1.06+.09s → 现在 .5/1.08+.05s），
-     松手（pointerup/pointercancel）即移除恢复。优先级关系：__squash（落地/捏捏）的 rAF 动画写
-     **内联 transform**，内联永远盖过类 → 动画期间以动画为准，动画结束清内联后本类自然生效，
-     所以按住时被甩出去再落地，挤压照常播、播完回到微捏——不用改 __squash。
-     放在 mood 系列之后（同特异性，后者胜出）：被捏的手感优先于心情形变。 */
-  #pet.hold-squash, #anim.hold-squash { transform: scale(1.08, .5); }
+  /* 拖动只轻压，避免抓住头部时人物突然缩到指针下方。原版半高形变留给原地长按。 */
+  #pet.hold-squash, #anim.hold-squash { transform: scale(1.03, .94); }
+  #pet.hold-squash.pinched, #anim.hold-squash.pinched { transform: scale(1.08, .5); }
   /* 气泡：锚在宠物头顶（人物裁切后头顶≈舞台上沿，即窗口底往上 16+240=256px），向上生长、中心对齐。
      窗口高随内容伸缩：气泡收起 264，弹出时主进程按气泡实高向上长（上限 430）。 */
   #bubble {
@@ -136,6 +131,8 @@
     if (k <= (240 / bb.vw) * 1.08) { cropDone = true; return } // 素材本来就满格：别白折腾
     video.style.width = (bb.vw * k) + 'px'
     video.style.height = (bb.vh * k) + 'px'
+    // 透明边距不属于角色。捏压和落地弹跳都围绕角色的脚底中心变形。
+    video.style.transformOrigin = ((bb.x0 + bb.w / 2) * k) + 'px ' + ((bb.y0 + bb.h) * k) + 'px'
     video.style.left = (STAGE_W / 2 - (bb.x0 + bb.w / 2) * k) + 'px'
     video.style.bottom = (-(bb.vh - (bb.y0 + bb.h)) * k) + 'px' // 人物底边贴舞台底
     cropDone = true
@@ -146,6 +143,7 @@
     video.style.height = ''
     video.style.left = ''
     video.style.bottom = ''
+    video.style.transformOrigin = ''
   }
   video.addEventListener('loadeddata', applyStageCrop)
 
@@ -455,7 +453,9 @@
   let dragging = null // { start:{x,y}, moved, pinchTimer, pinched, holdEl }
   /** 按住微捏的收尾：移除 .hold-squash（endDrag / pointercancel 共用）。 */
   const releaseHold = () => {
-    if (dragging && dragging.holdEl) dragging.holdEl.classList.remove('hold-squash')
+    if (!dragging?.holdEl) return
+    dragging.holdEl.classList.remove('hold-squash')
+    dragging.holdEl.classList.remove('pinched')
   }
   let dragKeepalive = null // 按住期间保活心跳句柄（见 pointerdown；pointermove 心跳只在移动时才有）
   const PINCH_DELAY_MS = 450  // 捏：按住静止的触发时长（任务书默认值）
@@ -471,7 +471,7 @@
     // 按住微捏（hold）：按住的全程人物被轻轻捏扁（CSS 类 .hold-squash，见样式区注释），
     // 松手/取消即恢复。纯 class 切换，无定时器无 rAF；拖拽中按住也生效（抓着她走=被捏着走），
     // 松手甩抛时移除类、落地挤压照常由 __squash 接管。取元素口径与 __squash 一致。
-    // 【三个触感的关系】① 按住微捏：pointerdown 即生效、全程保持的轻微形变（scaleY .94）；
+    // 【三个触感的关系】① 按住微捏：pointerdown 即生效、全程保持形变；
     //  ② 450ms 捏捏：按住**不动**够久才触发的重一点挤压 + 气泡（下方 pinchTimer，一次按住最多一次）；
     //  ③ 落地挤压：松手甩抛落地后主进程回调 __squash 播的冲击挤压（rAF 内联 transform，
     //     优先级最高，动画期间盖过 ① 的类，结束清内联后 ① 若仍在按住会自然接回）。
@@ -488,6 +488,7 @@
     dragging.pinchTimer = setTimeout(() => {
       if (!dragging || dragging.moved || dragging.pinched) return
       dragging.pinched = true
+      dragging.holdEl.classList.add('pinched')
       window.__squash && window.__squash(300) // 轻捏：中等冲击档的挤压幅度
       window.__bubble && window.__bubble('（被捏了…）', 'neutral', 5, '', '', '捏捏')
     }, PINCH_DELAY_MS)
@@ -498,11 +499,17 @@
     moveFlushQueued = false
     if (dragging) window.petBridge && window.petBridge.dragMove()
   }
+  const markDragged = () => {
+    if (!dragging || dragging.moved) return
+    dragging.moved = true
+    dragging.holdEl.classList.remove('pinched')
+    if (dragging.pinchTimer) { clearTimeout(dragging.pinchTimer); dragging.pinchTimer = null }
+  }
+  window.petBridge?.onDragged?.(markDragged)
   stage.addEventListener('pointermove', (e) => {
     if (!dragging) return
     if (Math.hypot(e.clientX - dragging.start.x, e.clientY - dragging.start.y) >= PINCH_MOVE_PX) {
-      dragging.moved = true
-      if (dragging.pinchTimer) { clearTimeout(dragging.pinchTimer); dragging.pinchTimer = null }
+      markDragged()
     }
     if (!moveFlushQueued) { moveFlushQueued = true; requestAnimationFrame(flushMove) }
   })
@@ -514,7 +521,7 @@
     releaseHold() // 松手：解除按住微捏（甩抛/落地挤压随后由主进程 __squash 照常接管）
     dragging = null
     stage.classList.remove('dragging')
-    const isClick = Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 6
+    const isClick = !d.moved && !d.pinched && Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 6
     if (isClick) {
       // 原地轻点：单击互动照旧；原地掉落由主进程 drag-end 统一处理（等价旧 drop()，受 releaseLand 门控）
       window.__playClick && window.__playClick()

@@ -267,7 +267,8 @@ function styleBlock(s) {
 
 test('hold 微捏 CSS：.hold-squash 规则在位；#anim/#pet 常态 transform-origin: 50% 100%', () => {
   const css = styleBlock(src('index.html'))
-  assert.match(css, /\.hold-squash[^}]*transform:\s*scale\(1\.08,\s*\.5\)/, '.hold-squash 微捏形变（2026-11-07 二次微调：横鼓 8%、下压 50%）')
+  assert.match(css, /#anim\.hold-squash\s*\{\s*transform:\s*scale\(1\.03,\s*\.94\)/, '移动时只轻压')
+  assert.match(css, /#anim\.hold-squash\.pinched\s*\{\s*transform:\s*scale\(1\.08,\s*\.5\)/, '原地长按保留半高形变')
   // 微调后的过渡时长：捏上/松开的形变带 .05s 平滑（原来没有 transition，会突跳）
   assert.match(css, /transition:\s*transform\s*\.05s ease-out/, 'hold/挤压形变带 .05s 过渡')
   // transform-origin 挪成常态（原来只挂在 .squashing 上）：#anim 与 #pet 的基础规则都要带

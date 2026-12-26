@@ -112,12 +112,14 @@
     vy += ph.gravity * dt
     x += vx * dt
     y += vy * dt
-    var bounced = false
+    var bounced = false, groundImpact = 0
     if (x < b.minX) { x = b.minX; vx = Math.abs(vx) * ph.restitution; bounced = true }
     else if (x > b.maxX) { x = b.maxX; vx = -Math.abs(vx) * ph.restitution; bounced = true }
     if (y < b.minY) {
       if (ph.ceilingBounce) { y = b.minY; vy = Math.abs(vy) * ph.restitution; bounced = true }
     } else if (y >= b.maxY) {
+      // 保留反弹前朝下的冲击速度。反弹后的 vy 已经朝上，碰顶和侧撞不算落地。
+      groundImpact = Math.max(0, vy)
       y = b.maxY
       vx *= Math.max(0, 1 - ph.groundFriction * dt)
       if (Math.abs(vy) < REST_VY) vy = 0
@@ -131,7 +133,7 @@
     var nearGround = y >= b.maxY - 1
     var atRest = nearGround && Math.abs(vy) < 1 && Math.abs(vx) < REST_VX
     if (atRest) { y = b.maxY; vx = 0; vy = 0 }
-    return { x: x, y: y, vx: vx, vy: vy, bounced: bounced, atRest: atRest }
+    return { x: x, y: y, vx: vx, vy: vy, bounced: bounced, groundImpact: groundImpact, atRest: atRest }
   }
   /** 一帧该积几步（整数 ≥ 1）：位移超过 SUBSTEP_PX 就拆步，防跳过落地/反弹帧。 */
   function throwSubsteps(vx, vy, dt) {
