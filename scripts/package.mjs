@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import loftState from '../pet-client/loft-state.cjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true })
@@ -12,7 +13,7 @@ const files = [
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'PET_MODULE_API.md',
   ...['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js',
     'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js',
-    'house.html', 'house.js', 'package.json', 'README.md'].map(name => 'pet-client/' + name),
+    'house.html', 'house.js', 'package.json', 'README.md', ...loftState.files].map(name => 'pet-client/' + name),
 ]
 const commit = git('rev-parse', 'HEAD').toString().trim()
 if (git('status', '--porcelain', '--', ...files).length) {

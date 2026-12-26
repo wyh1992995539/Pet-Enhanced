@@ -48,7 +48,8 @@
 | POST | `/focus` | body `{enabled, source?}` → 写 focus.json + 广播 `focus` 事件（唤醒长轮询） |
 | POST | `/bubble` | body `{text, modality?, force?, anim?}`：测试气泡，默认 `force=true`（绕过专注模式）；`anim` 点播动作 |
 | POST | `/whisper` | body 可空。**碎碎念**：立即让她嘟囔一句（走 `/whisper` 的完整流程：现想/文案池 → 碎碎念动画 → 气泡）。force 只跳排程与开关，仍尊重专注模式；桌宠离线或载体=桌宠且开启暂停时拒绝 |
-| POST | `/chat` | **对话框**（§4.4）：body `{text}`。闸门顺序 开关→插件→桌宠在线→专注→并发锁（`petChatBusy`）→关键字拦截。命中关键字回 `{ok:true, closed:true}` 并广播 `chatClose`；正常回 `{ok, text, viaWindow, messageId}`——对话框开着（客户端 `/chat/state` 上报过）回复走 `chat` 事件，窗被关改走碎碎念气泡。**永不发 QQ** |
+| POST | `/chat` | **对话框**（§4.4）：body `{text, house?}`。三维小屋可选传入 `{floor, state, night}`。闸门顺序 开关→插件→桌宠在线→专注→并发锁（`petChatBusy`）→关键字拦截。命中关键字回 `{ok:true, closed:true}` 并广播 `chatClose`；正常回 `{ok, text, viaWindow, messageId}`——对话框开着（客户端 `/chat/state` 上报过）回复走 `chat` 事件，窗被关改走碎碎念气泡。**永不发 QQ** |
+| GET / POST | `/house/state` | 已认证客户端读取或上报当前小屋状态。三维客户端只发送 `floor`、`state`、`night`，状态改变才发送。兼容旧客户端的 `say` 字段不作为模型提示 |
 | GET | `/chat/history?limit=50` | 对话框历史（服务端截断后下发最近 N 条 `{ts,role,text}[]`，只存桌宠本地） |
 | POST | `/chat/state` | 客户端上报：body `{open?, hotkey?('registered'\|'failed'\|'unconfigured'), hotkeyKey?}`。对话框开合（决定回复走事件还是气泡）+ 快捷键注册状态（`/status.chat.hotkeyState` 回显） |
 | GET | `/work` | `{work:{state, task, at, label, text}}`：她此刻在干什么（thinking/working/result/waiting/success/error），`text` 是收尾那句提醒 |
@@ -272,6 +273,10 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
 - **跨端接话**。`memory-sync.mjs` 监听 `chat/log` 和 `prompt`，限制为当前主人私聊。最近 8 条片段仅在模块运行内存中暂存，
   按 `memory.shortTerm` 和 `shortTermHours` 过期，不伪造 QQ 消息。主人、机器人、人格或清理时间变化后弃用旧上下文。
   `GET /status` 的 `chat.memorySync` 返回 `enabled`、`active`、`shortTerm` 和 `recent`，不展示片段内容。
+- **三维小屋**。桌面与小屋共用 `petChatOnce`、主人身份和记忆读写。可选的 `house` 仅用于当轮场景提示，
+  楼层只接受 1 或 2，动作只采用 `pet-client/loft-state.cjs` 中的固定映射。无效场景沿用普通桌面提示。渲染页使用隔离的预加载桥，
+  主进程核对当前窗口、主文档和本机回环地址后沿用原有认证。小屋就绪期间每两分钟续报一次接收窗口状态。
+  离开小屋时未完成的回复仍由主进程交给桌面，按 `messageId` 去重。对话开关关闭后取消待显示的记录与草稿。
 - **界面历史**。`chat/history.jsonl` 只用于展示文字对话，不直接拼入模型请求。历史每行 `{ts,role,text}` 追加写，
   上限 `petChatMaxEntries`（头部截断），保留 `petChatRetentionDays` 天（0=永久），三者共用同一把锁。
 - **客户端**（`chat.html` + main.js）：全局快捷键单键 toggle（`globalShortcut`，注册失败=被占用 →

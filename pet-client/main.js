@@ -16,6 +16,8 @@ const path = require('node:path')
 const { takeDesktopLink, readVoiceEnabled, setVoiceEnabled } = require('./desktop-link.cjs')
 const desktopLink = takeDesktopLink(process, path.join(__dirname, '..'))
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut, shell, session } = require('electron')
+// 笔记本可按需指定高性能 GPU，默认仍交由系统调度。
+if (process.env.AURABOT_PET_GPU === 'high') app.commandLine?.appendSwitch('force_high_performance_gpu')
 const activeInstance = app.requestSingleInstanceLock() && (!desktopLink || desktopLink.isAlive())
 if (!activeInstance) app.quit() // 第二个实例或启动途中 DSH 已退出，不记录“手动停止”。
 const fs = require('node:fs')
@@ -90,7 +92,7 @@ async function apiGet(pathname, query) {
   const host = readHost()
   if (!host) return null
   const url = `${host.baseUrl}${host.api}${pathname}${query ? '?' + new URLSearchParams(query) : ''}`
-  const res = await fetch(url, { headers: { 'x-pet-token': host.token }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+  const res = await fetch(url, { headers: { 'x-pet-token': host.token }, redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
   if (!res.ok) throw new Error('HTTP ' + res.status)
   return res.json()
 }
@@ -114,7 +116,7 @@ function apiPost(pathname, body) {
   fetch(`${host.baseUrl}${host.api}${pathname}`, {
     method: 'POST',
     headers: { 'x-pet-token': host.token, 'content-type': 'application/json' },
-    body: JSON.stringify(body || {}),
+    body: JSON.stringify(body || {}), redirect: 'error',
   }).catch(() => {})
 }
 /** 需要看响应的 POST（图标动作 /behavior/icon/act 用）：失败/非 JSON 一律返回 null，不抛。
@@ -127,8 +129,8 @@ async function apiPostAwait(pathname, body) {
     const res = await fetch(`${host.baseUrl}${host.api}${pathname}`, {
       method: 'POST',
       headers: { 'x-pet-token': host.token, 'content-type': 'application/json' },
-      body: JSON.stringify(body || {}),
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      body: JSON.stringify(body || {}), redirect: 'error',
+      signal: AbortSignal.timeout(pathname === '/chat' ? 132_000 : FETCH_TIMEOUT_MS),
     })
     let data = null
     try { data = await res.json() } catch { data = null }
@@ -259,6 +261,12 @@ async function refreshConfig() {
         blurHide: c.blurHide !== false,
       }
       applyChatHotkey()
+      if (wasChatEnabled && !chatCfg.enabled && loft?.active()) {
+        loftDraft = ''
+        resumePanel = nextOpen = false
+        loft.send({ type: 'disabled' })
+        reportChatState()
+      }
       if (wasChatEnabled && !chatCfg.enabled && (chatOpen || cloudNote?.collapsed)) closeChatWin()
       else if (wasChatEnabled !== chatCfg.enabled) refreshCloudSettings()
       updateVoiceConfig(cfg)
@@ -282,7 +290,8 @@ async function showBubble(text, mood, modality, anim, playbackId, purpose, tagOv
   const tag = tagOverride || BUBBLE_TAG[purpose] || ''
   const emo = emotionProfile && typeof emotionProfile === 'object' ? { valence: emotionProfile.valence ?? 0, arousal: emotionProfile.arousal ?? 0.4 } : null
   // 文字集中在云朵窗，桌宠主窗继续播放原来的动作、向服务端返回播放回执。
-  const cloud = (purpose === 'whisper' || purpose === 'test' || tag === '余额' || chatWin || voiceTurn)
+  const inHouse = (purpose === 'whisper' || purpose === 'test') && loft?.send({ type: 'note', text: String(text || '') })
+  const cloud = inHouse || (purpose === 'whisper' || purpose === 'test' || tag === '余额' || chatWin || voiceTurn)
     && showCloudNote(text, tag, secs, big)
   const js = cloud
     ? `window.__cloudAnimation && window.__cloudAnimation(${JSON.stringify([mood, anim, playbackId, purpose])})`
@@ -377,11 +386,13 @@ async function pollLoop() {
           await showBubble(e.text, e.mood, e.modality, e.anim, e.playbackId, e.purpose, '', e.emotionProfile)
         } else if (e.type === 'chat' && !firstBoot) {
           // 对话框回复（对话框开着时服务端走这条；messageId 与 POST 响应同源，chat.html 自己去重）
-          if (chatOpen || cloudNote?.collapsed) sendChat('__chatAppend', String(e.text || ''), e.messageId)
-          else showCloudNote(e.text, '悄悄话', 9, false, e.messageId)
-          playChatReaction(e)
+          deliverReply(e)
         } else if (e.type === 'chatClose' && !firstBoot) {
-          closeChatWin() // 关键字关闭（服务端兜底闸下发）
+          if (loft?.active()) {
+            resumePanel = nextOpen = false
+            loftDraft = ''
+            loft.send({ type: 'close' })
+          } else closeChatWin() // 关键字关闭（服务端兜底闸下发）
         } else if (e.type === 'focus') {
           setFocusMode(e.enabled === true)
         }
@@ -2222,9 +2233,12 @@ let cloudHistory = false
 const chatWinAlive = () => Boolean(chatOpen && chatWin && !chatWin.isDestroyed() && chatWin.isVisible())
 const cloudMode = () => voiceTurn ? 'voice' : chatOpen ? 'chat' : cloudNote ? 'bubble' : ''
 const fromCloud = e => chatWin && !chatWin.isDestroyed() && chatWin.webContents === e.sender
-function reportChatState() {
+function reportChatState(confirmed = false) {
   syncLife()
-  apiPost('/chat/state', { open: chatWinAlive(), hotkey: hotkeyState, hotkeyKey: hotkeyReg || chatCfg.hotkey })
+  const open = chatWinAlive() || Boolean(loft?.isReady() && chatCfg.enabled && loftAccess().local)
+  const payload = { open, hotkey: hotkeyState, hotkeyKey: hotkeyReg || chatCfg.hotkey }
+  if (confirmed) return apiPostAwait('/chat/state', payload).then(d => Boolean(d?.ok && d.windowOpen !== false))
+  apiPost('/chat/state', payload)
 }
 
 // 使用 DIP，按角色位置选择显示器。上方空间不够时移到侧面或下方，不挪动角色。
@@ -2288,6 +2302,7 @@ function clearNote() {
   cloudNote = null
 }
 function releaseCloud() {
+  desktopDraft = ''
   const w = chatWin
   chatWin = null
   chatOpen = cloudReady = cloudFocus = cloudHistory = false
@@ -2421,6 +2436,7 @@ function closeChatWin() {
 }
 function openChatWin() {
   if (!chatCfg.enabled) return
+  if (loft?.active()) { openHouse(); loft.send({ type: 'open' }); return }
   const note = cloudNote
   clearNote()
   chatOpen = cloudFocus = true
@@ -2452,9 +2468,10 @@ ipcMain.on('pet:cloud:action', (e, action, version) => {
     applyTrayMenu()
   }
 })
-setInterval(() => { if (chatWinAlive()) reportChatState() }, 120_000).unref?.()
+setInterval(() => { if (chatWinAlive() || loft?.isReady()) reportChatState() }, 120_000).unref?.()
 function toggleChat() {
   if (!chatCfg.enabled) return
+  if (loft?.active()) { openHouse(); loft.send({ type: 'toggle' }); return }
   if (chatOpen) closeChatWin()
   else openChatWin()
 }
@@ -2490,19 +2507,25 @@ function playChatReaction({ messageId, chatAnim, chatPack }) {
   win.webContents.executeJavaScript(`window.__chatReaction?.(${JSON.stringify(chatAnim)})`).catch(() => {})
 }
 // 对话框发送（chat.html → ipc）：关键字闸在客户端先行（发送前命中 → 关窗、不请求模型；服务端 /chat 另有兜底）
+ipcMain.on('pet:cloud:draft', (e, text) => {
+  if (fromCloud(e) && chatOpen && typeof text === 'string') desktopDraft = text.slice(0, 500)
+})
 ipcMain.on('pet:chat:send', async (e, text) => {
   if (!fromCloud(e) || !chatOpen || voiceTurn || !chatCfg.enabled) return
   const current = chatWin
   const t = String(text || '').trim().slice(0, 500)
   if (!t) return
   if (chatCfg.closeKeyword && t.includes(chatCfg.closeKeyword)) { closeChatWin(); return }
+  desktopDraft = ''
   const d = await apiPostAwait('/chat', { text: t })
-  if (current !== chatWin) return
+  if (current !== chatWin) {
+    if (loft?.active() && d?.ok && d.text && d.viaWindow !== false) deliverReply(d)
+    return
+  }
   sendChat('__chatSent')
   if (d && d.ok && d.text) {
     if (d.viaWindow !== false) {
-      sendChat('__chatAppend', d.text, d.messageId)
-      playChatReaction(d)
+      deliverReply(d)
     }
   } else if (d && d.closed) {
     closeChatWin() // 服务端兜底关键字命中（chatClose 事件也会关一次，幂等）
@@ -2739,10 +2762,10 @@ app.on('will-quit', () => {
 })
 
 // ---------- 小屋（复式场景窗：移植自 zizic04/dsh-pet-home，MIT；素材 CC BY-NC-SA 禁商用，自用） ----------
-// 与对话框同款的第二窗模式（nodeIntegration 直连 ipc，省一套 preload）：
-//   入屋 = 右键「回小屋」→ 隐藏桌面窗、打开 house.html 场景窗（query 带 base/token，素材走 /asset/house/*）；
+// 三维窗通过独立 preload 进入，经典窗继续沿用原有方式。
+//   入屋 = 右键「回小屋」→ 隐藏桌面窗、打开本地 loft.html，原版 house.html 留作兼容入口。
 //   出屋 = 场景内拖到窗外松手（pet:house:exit）或右键「到屋外玩」→ 桌面窗挪到光标处再显示、关场景窗。
-// 桌面窗期间只是隐藏：进程、长轮询、聊天窗都照常，身份与菜单完全不变。
+// 桌面窗仅隐藏，主进程与长轮询继续工作。对话沿用桌宠的会话、记忆、关闭关键词与专注设置。
 let houseWin = null
 let houseReady = false // 渲染端 boot 完成（成功/失败都会发 pet:house:ready）后才能收 command
 const houseAlive = () => Boolean(houseWin && !houseWin.isDestroyed())
@@ -2754,16 +2777,107 @@ function houseAnimTable() {
   return metaApi.animUrlMap(names, (n) => assetUrl(view.name, `${n}.webm`))
 }
 function pushHouseAssets() {
-  if (!houseAlive()) return
+  if (!houseAlive() || loft?.owns(houseWin)) return
   const js = `window.__setAssets && window.__setAssets(${JSON.stringify(houseAnimTable())})`
   houseWin.webContents.executeJavaScript(js).catch(() => {})
 }
 function houseCommand(cmd) {
   if (!houseAlive()) return
-  const js = `window.__houseCommand && window.__houseCommand(${JSON.stringify(cmd)})`
-  houseWin.webContents.executeJavaScript(js).catch(() => {})
+  if (loft?.owns(houseWin)) loft.send({ type: 'activity', command: cmd })
+  else houseWin.webContents.send('pet:house:command', cmd)
+}
+// 三维页使用受限的本机桥。所有 HTTP 请求都经原来主进程，和桌面共享消息队列及凭据。
+let loft = null
+let desktopDraft = ''
+let loftDraft = ''
+let resumePanel = false
+let nextOpen = false
+const receivedChat = new Set()
+function deliverReply(d) {
+  if (!chatCfg.enabled || (loft?.active() && !loftAccess().local)) return
+  const text = String(d?.text || '')
+  if (!text) return
+  const id = d.messageId
+  if (id && receivedChat.has(id)) return
+  if (id) {
+    receivedChat.add(id)
+    if (receivedChat.size > 128) receivedChat.delete(receivedChat.values().next().value)
+  }
+  if (loft?.send({ type: 'chat', text, messageId: id })) return
+  if (chatOpen || cloudNote?.collapsed) sendChat('__chatAppend', d.text, d.messageId)
+  else showCloudNote(text, '悄悄话', 9, false, id)
+  playChatReaction(d)
+}
+function loftAccess() {
+  const host = readHost()
+  return { local: !!host && isLoopbackHostname(new URL(host.baseUrl).hostname), enabled: chatCfg.enabled,
+    focus: focusOn, voice: Boolean(voiceTurn), keyword: chatCfg.closeKeyword }
+}
+function initLoft() {
+  if (loft) return loft
+  const { installLoft } = require('./loft-window.cjs')
+  loft = installLoft({
+    BrowserWindow, ipcMain, dir: __dirname,
+    api: { get: apiGet, post: apiPost, postAwait: apiPostAwait },
+    getAccess: loftAccess,
+    onReady(w) {
+      if (w !== houseWin) return
+      houseReady = true
+      reportChatState()
+      if (chatCfg.enabled) loft.send({ type: 'resume', text: loftDraft, open: nextOpen })
+      nextOpen = false
+      applyTrayMenu()
+    },
+    onLost() { houseReady = false; reportChatState() },
+    onLeave(drop) { showPetFromHouse(drop ? screen.getCursorScreenPoint() : null) },
+    onDraft(text) { loftDraft = text },
+    onDismiss() { resumePanel = nextOpen = false; loftDraft = '' },
+    onBusy: () => reportChatState(true),
+    onReply: deliverReply,
+    onExit(w, classic) {
+      if (houseWin !== w) return
+      houseWin = null
+      houseReady = false
+      if (!running) return
+      const reopen = resumePanel || !!loftDraft
+      const draft = loftDraft
+      loftDraft = ''
+      resumePanel = nextOpen = false
+      if (classic) openClassicHouse()
+      else showPetFromHouse(null)
+      if (chatCfg.enabled && reopen && !classic) {
+        desktopDraft = draft
+        openChatWin()
+        if (draft) sendChat('__chatDraft', draft)
+      }
+      reportChatState()
+      applyTrayMenu()
+    },
+  })
+  return loft
 }
 function openHouse() {
+  if (houseAlive()) { houseWin.show(); houseWin.focus(); return }
+  if (process.env.AURABOT_PET_HOUSE === 'classic' || !fs.existsSync(path.join(__dirname, 'loft.html'))) {
+    openClassicHouse()
+    return
+  }
+  houseReady = false
+  try {
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const applet = initLoft()
+    houseWin = applet.open(area)
+    resumePanel = nextOpen = chatOpen
+    loftDraft = desktopDraft
+    if (chatWin) releaseCloud()
+    win?.hide()
+    applyTrayMenu()
+  } catch {
+    if (houseAlive()) { houseWin.close(); return }
+    openClassicHouse()
+  }
+}
+function openClassicHouse() {
   if (houseAlive()) { houseWin.show(); houseWin.focus(); return }
   houseReady = false
   const host = readHost()
@@ -2822,7 +2936,8 @@ function openHouse() {
   houseWin.webContents.on('did-finish-load', () => { houseLoadRetryLeft = 2 }) // 加载成功：余量回满
   houseWin.once('ready-to-show', () => { houseWin.show(); pushHouseAssets() })
   // 关窗 = 出屋：桌面窗回到屏幕里（位置不变），身份菜单原样
-  houseWin.on('closed', () => { houseWin = null; showPetFromHouse(null) })
+  houseWin.on('closed', () => { houseWin = null; houseReady = false; showPetFromHouse(null); applyTrayMenu() })
+  applyTrayMenu()
   // 入屋：桌面窗藏起来（停在原位，出门时回原处）
   try { win?.hide() } catch {}
 }
@@ -2844,9 +2959,10 @@ function showPetFromHouse(point) {
   if (houseAlive()) houseWin.close()
 }
 const toggleHouse = () => (houseAlive() ? showPetFromHouse(screen.getCursorScreenPoint()) : openHouse())
-ipcMain.on('pet:house:ready', () => { houseReady = true; pushHouseAssets() })
-ipcMain.on('pet:house:exit', () => { showPetFromHouse(screen.getCursorScreenPoint()) })
-ipcMain.on('pet:house:say', (_e, text) => { apiPost('/house/state', { say: String(text || '').slice(0, 200) }) })
+const fromClassicHouse = e => houseAlive() && !loft?.owns(houseWin) && e.sender === houseWin.webContents
+ipcMain.on('pet:house:ready', e => { if (fromClassicHouse(e)) { houseReady = true; pushHouseAssets() } })
+ipcMain.on('pet:house:exit', e => { if (fromClassicHouse(e)) showPetFromHouse(screen.getCursorScreenPoint()) })
+ipcMain.on('pet:house:say', (e, text) => { if (fromClassicHouse(e)) apiPost('/house/state', { say: String(text || '').slice(0, 200) }) })
 /** 等小屋渲染端就绪再发命令（开窗到 ready 有 1~2 秒；超时 8 秒放弃，不挂死调用方）。 */
 async function houseCommandWhenReady(cmd, { timeoutMs = 8000 } = {}) {
   const t0 = Date.now()
@@ -2920,7 +3036,10 @@ function applyTrayMenu() {
   if (!tray || tray.isDestroyed()) return
   try {
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '显示 / 隐藏', click: () => (win ? (win.isVisible() ? win.hide() : win.show()) : createWindow()) },
+      { label: '显示 / 隐藏', click: () => {
+        if (houseAlive()) return houseWin.isVisible() ? houseWin.hide() : houseWin.show()
+        return win ? (win.isVisible() ? win.hide() : win.show()) : createWindow()
+      } },
       ...voiceMenuItems(),
       { label: houseAlive() ? '到屋外玩' : '回小屋', click: toggleHouse },
       ...(chatCfg.enabled ? [{ label: chatWinAlive() ? '关闭对话框' : '打开对话框', click: toggleChat }] : []),
@@ -2942,7 +3061,7 @@ function createTray() {
   } catch (e) { console.error('托盘创建失败（不影响气泡）：', e.message) }
 }
 
-app.on('second-instance', () => { if (win) { win.show(); win.focus() } })
+app.on('second-instance', () => { if (houseAlive()) openHouse(); else if (win) { win.show(); win.focus() } })
 if (activeInstance) app.whenReady().then(() => {
   // Windows 上没设 AppUserModelID 时系统通知会被静默丢掉（完工提醒依赖它）
   try { app.setAppUserModelId('com.aurabot.pet') } catch {}
@@ -2957,6 +3076,7 @@ if (activeInstance) app.whenReady().then(() => {
   refreshConfig()
   pollLoop()
 })
+app.on('before-quit', () => { running = false })
 app.on('window-all-closed', () => {}) // 关窗不退出，从托盘退
 // 退出前一定放开鼠标裁剪区 + 收掉助手进程：ClipCursor 是系统级状态，带不走就成「用户鼠标被锁死」的事故
 app.on('will-quit', () => { try { releaseCursorClip(); stopCursorHelper(); globalShortcut.unregisterAll() } catch {} })

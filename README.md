@@ -4,6 +4,14 @@
 
 **当前为开发版，面向 Windows 版 DeepSeek Harness 和 Aurabot 1.3.4。** 已在 Windows 验证启停联动与本地连接，未验证 Aurabot V2。
 
+## 回到三维小屋
+
+从 enhanced.15 起，右键桌宠或托盘图标选「回小屋」，Electron 会打开内置的本机网页。在客厅和卧室之间可以连续走楼梯。点地板让她走过去，点家具安排活动，按住角色可拖动，单击角色或按 Enter 打开对话。按 H 隐藏界面，按 R 回到全景。更多操作见[客户端说明](pet-client/README.md)。
+
+小屋沿用桌面端的文字对话、最近消息、主人记忆与原有权限。需在同机桌宠面板启用对话，记忆的可用范围取决于宿主配置。渲染无需联网，对话仍由原有宿主和模型负责。无宿主的独立预览只识别本地动作指令。
+
+首次进入需有 WebGL 2。设置中可切换画质、日夜与经典小屋。显卡初始化失败时也保留经典入口，经典模式需要原来的小屋素材。无需变动日用桌宠形象包。
+
 ## 随 DSH 启动
 
 右键点击桌宠或它的托盘图标，勾选或取消**随 DSH 自动启动**。首次使用默认勾选。更改立即保存，不会开关当前窗口，也不会添加 Windows 开机启动项。
@@ -42,7 +50,7 @@ node --test --test-timeout=30000
 
 ## 上游与许可
 
-代码采用 [MIT 许可](LICENSE)。客户端设计和物理逻辑源于 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，完整署名见 [第三方声明](THIRD-PARTY-NOTICES.md)。动画与小屋素材从[上游模块库](https://github.com/aureth-labs/dsh-aurabot-qq-mods)单独取得，适用 CC BY-NC-SA 4.0，未随本仓库分发。
+代码采用 [MIT 许可](LICENSE)。客户端设计和物理逻辑源于 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，完整署名见 [第三方声明](THIRD-PARTY-NOTICES.md)。原版动画与二维小屋素材从[上游模块库](https://github.com/aureth-labs/dsh-aurabot-qq-mods)单独取得，适用 CC BY-NC-SA 4.0，未随本仓库分发。三维版由本地代码构造网格、材质与动作，衍生造型、场景和导出素材遵循同一非商业许可。
 
 ## 悄悄话里的表情动作（1.1.0-enhanced.12）
 

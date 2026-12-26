@@ -33,6 +33,7 @@ import { createBalanceService } from './balance.mjs'
 import { planChatReaction, reactionLabels, splitReaction } from './chat-reactions.mjs'
 import { createPetMemory } from './memory-sync.mjs'
 import desktopLink from './pet-client/desktop-link.cjs'
+import loftState from './pet-client/loft-state.cjs'
 
 const ONLINE_TTL = 60_000        // 心跳超时：60 秒内没轮询过 /events 就算离线
 const EVENT_LIMIT = 200          // 事件内存队列上限
@@ -42,9 +43,9 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.14',
+  version: '1.1.0-enhanced.15',
   api: 1,
-  description: '支持随 DSH 自动启动和退出。会冒气泡、做小动作，你在干活时也陪着她，还能用全局热键语音对讲（按一下开听、再按一下发送，ASR→对话→语音合成外放）。',
+  description: '支持随 DSH 启停、文字聊天和全局热键语音对讲。右键「回小屋」进入本机三维小屋，可安排活动、切换日夜，与桌宠共用对话和记忆。',
 
   defaults: {
     carrier: 'qq', modality: 'text', petFallbackToQQ: true, pack: 'default',
@@ -972,7 +973,7 @@ export default {
     // 表现是「行为层整体不生效」而面板一切正常，极难发现。这里拿「模板签名」和「生成时记下的签名」
     // 对账：缺文件 / 内容不符 / 模板比生成物新，一律在 status 里明说，面板据此提示重新生成。
     // 只读对账，绝不自动覆盖用户手改过的 app/（生成走 installClient，由面板按钮触发）。
-    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json']
+    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json', ...loftState.files]
     const CLIENT_OPTIONAL = ['README.md'] // 只复制不校验：文档缺失不影响运行
     const CLIENT_STAMP = 'client-stamp.json' // 生成时写进 app/ 的签名凭据
     const fileHash = (p) => {
@@ -3024,7 +3025,7 @@ export default {
       }
     }
     // ---------- prompt：骨架照抄 whisperPrompt，但框定语句换掉（主人找她聊，不是自言自语） ----------
-    function petChatPrompt(text, session, animationHint) {
+    function petChatPrompt(text, session, animationHint, house) {
       let persona = ''
       try { persona = api.core?.personas?.current?.() || '' } catch {}
       const snap = workSnap
@@ -3039,7 +3040,7 @@ export default {
       return [
         '（主人在对话框里找你说话，像私聊那样口语地回她。这不是自言自语，也不是在回复 QQ 消息，绝不发去 QQ。）',
         persona ? `【你的人格设定】\n${String(persona).slice(0, 1200)}` : '',
-        '【你是一只待在主人电脑桌面角落的小桌宠（大肥鱼）】',
+        loftState.prompt(house) || '【你是一只待在主人电脑桌面角落的小桌宠（大肥鱼）】',
         hint || '',
         sharedMemory.context(session, 'text', text),
         `【现在】\n${busy}\n时段：${part}。心情：${moodNow()}。${weather}`,
@@ -3053,7 +3054,7 @@ export default {
      * 对话框一轮（POST /chat 同函数）。闸门顺序：开关 → 插件 → 桌宠在线 → 专注 → 并发锁 → 关键字拦截。
      * @returns {Promise<{ok:boolean, reason?:string, text?:string, viaWindow?:boolean, closed?:boolean, messageId?:string}>}
      */
-    async function petChatOnce(rawText) {
+    async function petChatOnce(rawText, house = null) {
       const st = petChatSettings()
       const text = String(rawText || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 500)
       if (!text) return { ok: false, reason: 'empty' }
@@ -3077,7 +3078,7 @@ export default {
         await appendChatHistory('user', text, userMsgId) // 落盘进锁链（与清理互斥；await 保证时序可测）
         let raw = ''
         try {
-          const prompt = petChatPrompt(text, session, reaction?.hint)
+          const prompt = petChatPrompt(text, session, reaction?.hint, house)
           if (typeof api.think === 'function') {
             raw = await api.think(prompt, { title: PETCHAT_TURN_TITLE, timeoutMs: 120_000, noTools: true, key: 'petChat' })
           } else if (typeof api.ask === 'function') { // 老宿主没有 api.think：退回单次问答（工作区看不到思考）
@@ -3126,7 +3127,7 @@ export default {
     local.route('/chat', async (req, res) => {
       if (!guard(req, res).ok) return
       const body = await api.core.http.body(req)
-      const r = await petChatOnce(body.text)
+      const r = await petChatOnce(body.text, loftState.scene(body.house))
       api.core.http.send(res, r.ok ? 200 : 400, r)
     })
     local.route('/chat/history', (req, res) => {

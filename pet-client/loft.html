@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <title>大肥鱼的家</title>
+  <link rel="stylesheet" href="./loft.css">
+  <script type="module" src="./loft-app.mjs"></script>
+</head>
+<body>
+  <canvas id="world" tabindex="0" aria-label="大肥鱼的三维小屋。点地板移动，拖动画面转动镜头，滚轮缩放。"></canvas>
+  <section id="boot">
+    <div class="splash"><div class="island" data-icon="whale"></div><h1>大肥鱼的家</h1><p id="load">正在收拾小屋…</p>
+      <div class="progress"></div>
+      <div id="recover" hidden><button id="retry">重试</button><button id="classic">原版小屋</button><button id="back">返回桌面</button></div>
+    </div>
+  </section>
+  <main id="overlay" hidden>
+    <header>
+      <button class="glass identity" id="floor" title="沿楼梯去另一层">
+        <span class="brand" data-icon="whale"></span>
+        <span class="description"><b id="place">一楼 · 客厅</b><span id="status">在沙发上喝茶</span></span>
+        <span data-icon="stairs"></span>
+      </button>
+      <nav class="glass toolbar">
+        <button id="auto" aria-pressed="true" title="允许她自行安排活动"><span class="switch"></span><span id="autoText">自主活动</span></button>
+        <span class="line"></span>
+        <button id="time" data-icon="sun" aria-label="切换光线" title="切换白天、夜晚、跟随时间"></button>
+        <button id="options" data-icon="tune" aria-label="小屋设置和操作说明" aria-expanded="false" title="小屋设置和操作说明"></button>
+        <span class="line"></span>
+        <button id="exit" title="回到桌面"><span data-icon="exit"></span><span class="optional">回桌面</span></button>
+      </nav>
+    </header>
+    <div id="tag" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <button id="speech" hidden></button>
+    <nav class="glass views" aria-label="镜头">
+      <button data-camera="room" data-icon="home" title="小屋全景  1" aria-label="小屋全景"></button>
+      <button data-camera="follow" data-icon="focus" title="跟随大肥鱼  2" aria-label="跟随大肥鱼"></button>
+      <button data-camera="portrait" data-icon="face" title="近看表情  3" aria-label="近看表情"></button>
+      <button data-camera="top" data-icon="plan" title="俯视房间  4" aria-label="俯视房间"></button>
+    </nav>
+    <section id="settings" class="glass card" hidden>
+      <h2>小屋设置</h2>
+      <label>光线<select id="lighting"><option value="day">白天</option><option value="night">夜晚</option><option value="clock">跟随本机时间</option></select></label>
+      <label>画质<select id="quality"><option value="fine">细腻</option><option value="light">流畅</option></select></label>
+      <dl>
+        <dt>移动</dt><dd>点地板，或直接拖她</dd>
+        <dt>互动</dt><dd>点家具，点她打开对话</dd>
+        <dt>镜头</dt><dd>拖动旋转，右键拖动平移，滚轮缩放</dd>
+        <dt>快捷键</dt><dd>1–4 切换镜头，H 隐藏操作栏，回车对话</dd>
+      </dl>
+      <button id="switchClassic">打开原版小屋</button>
+    </section>
+    <aside id="actions" hidden class="glass card" aria-label="更多活动"></aside>
+    <nav id="dock" class="glass" aria-label="互动"></nav>
+    <button id="talk" title="和大肥鱼聊天  Enter"><span data-icon="chat"></span><span>对话</span><i hidden></i></button>
+    <section id="conversation" class="glass" hidden>
+      <div class="chatHead"><span data-icon="whale" class="brand"></span>
+        <span class="description"><b>大肥鱼</b><span id="connection">读取桌宠状态…</span></span>
+        <button data-icon="minus" id="minimize" title="收起对话" aria-label="收起对话"></button>
+      </div>
+      <div id="messages" role="log" aria-live="polite"></div>
+      <div id="hint" role="status"></div>
+      <form id="compose"><textarea rows="2" maxlength="500" aria-label="发给大肥鱼" placeholder="和大肥鱼说说话…"></textarea><button type="submit" data-icon="send" title="发送  Enter" aria-label="发送"></button></form>
+    </section>
+  </main>
+  <button id="restore" title="显示操作栏  H" data-icon="eye" aria-label="显示操作栏" hidden></button>
+</body>
+</html>

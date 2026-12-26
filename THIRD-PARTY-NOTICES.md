@@ -63,3 +63,40 @@ SOFTWARE.
 **许可约束**：代码 MIT；素材（房间图 / 姿势帧 / 人物形象衍生图）为「大肥鱼」CC BY-NC-SA 4.0
 衍生，**禁止任何形式商用**；公开发布须附原仓库与本仓库链接并保持相同方式共享。
 本机当前为自用部署，不构成公开发布。
+
+## 三维小屋与角色
+
+以用户提供的桌宠截图及同款本机动作作为造型参考。原版形象来自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，
+复式屋和活动布局参考 [zizic04/dsh-pet-home 的 home 分支](https://github.com/zizic04/dsh-pet-home/tree/home)。
+本版本重新构造三维网格、骨骼、材质、动作、灯光和交互，未打入原版 WebM、底图和姿势帧。
+角色与场景的衍生视觉作品，包括导出的模型、画面及演示，按
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 署名、非商业性使用和相同方式共享。
+程序代码遵循 MIT 许可。请同时保留上述署名及本文件中的第三方许可。
+
+## three.js r180
+
+[three.js](https://github.com/mrdoob/three.js/tree/r180) 的核心渲染功能及 Reflector、RoundedBoxGeometry、BufferGeometryUtils 等附加模块在本地按需打包到 `pet-client/loft-engine.mjs`。
+
+```text
+The MIT License
+
+Copyright © 2010-2025 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```

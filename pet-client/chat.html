@@ -239,6 +239,7 @@ const receive = {
     msgs.prepend(history)
     msgs.scrollTop = msgs.scrollHeight
   },
+  __chatDraft: text => { if (!input.value) input.value = String(text || '').slice(0, 500) },
   __chatAppend: (text, id) => add('pet', text, id),
   __chatHint: text => add('hint', text),
   __chatSent() { $('send').disabled = false; $('send').title = '发送（回车）' },
@@ -246,6 +247,7 @@ const receive = {
 ipcRenderer.on('pet:cloud:message', (_e, fn, ...args) => {
   if (Object.hasOwn(receive, fn)) receive[fn](...args)
 })
+input.addEventListener('input', () => ipcRenderer.send('pet:cloud:draft', input.value))
 input.addEventListener('compositionstart', () => { composing = true })
 input.addEventListener('compositionend', () => { composing = false })
 input.onkeydown = e => {

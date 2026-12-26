@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { reactionHint } from '../chat-reactions.mjs'
+import loftState from '../pet-client/loft-state.cjs'
 
 let mod
 const OWNER = '10000001'
@@ -707,7 +708,8 @@ test('autoRegenClient：升级后 app/ 未被手改 → 模块重启时自动重
   const env = startModule()
   await env.call('/client/install', { method: 'POST', json: {} })
   const app = env.api.dataDir('app')
-  // 模拟 1.0.19 生成的客户端：旧入口、没有包清单，签名与这份旧内容一致。
+  // 模拟 1.0.19 生成的客户端：旧入口、没有包清单和三维页，签名与这份旧内容一致。
+  for (const name of loftState.files) unlinkSync(join(app, name))
   writeFileSync(join(app, 'main.js'), '// 旧版 main.js\n')
   unlinkSync(join(app, 'package.json'))
   unlinkSync(join(app, 'desktop-link.cjs'))
@@ -731,6 +733,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   const app = env.api.dataDir('app')
   unlinkSync(join(app, 'desktop-link.cjs'))
   unlinkSync(join(app, 'life.js'))
+  for (const name of loftState.files) unlinkSync(join(app, name))
   writeFileSync(join(app, 'main.js'), '// 原版入口\n')
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
   const prefs = env.api.dataDir('pet-enhanced.json')
@@ -739,6 +742,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   assert.equal(upgraded.exports.clientStatus().healthy, true)
   assert.deepEqual(readFileSync(join(app, 'desktop-link.cjs')), readFileSync(join(MODULE_DIR, 'pet-client', 'desktop-link.cjs')))
   assert.deepEqual(readFileSync(join(app, 'life.js')), readFileSync(join(MODULE_DIR, 'pet-client', 'life.js')))
+  for (const name of loftState.files) assert.deepEqual(readFileSync(join(app, name)), readFileSync(join(MODULE_DIR, 'pet-client', name)))
   assert.equal(readFileSync(prefs, 'utf8'), '{"autoStart":false}')
 })
 
