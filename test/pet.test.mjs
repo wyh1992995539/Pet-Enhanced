@@ -2305,16 +2305,21 @@ test('安全：令牌连续失败触发按 IP 限速封禁（公网防暴力猜�
   assert.equal(other.status, 200, '其它 IP 不受影响')
 })
 
-test('安全：客户端包只含客户端源码，不含 node_modules（消除 161MB 体积膨胀）', async () => {
+test('安全：客户端包严格匹配模板和 host.json，排除运行时与个人模型，分别检查字体、模型、源码与总大小', async t => {
   const env = startModule({ settings: { publicBaseUrl: 'https://bot.example.com' } })
   // 在 app/ 里造一个大文件（模拟 electronInstall 装进 node_modules 的 electron.exe）
   const appDir = env.api.dataDir('app')
   mkdirSync(join(appDir, 'node_modules', 'electron', 'dist'), { recursive: true })
   writeFileSync(join(appDir, 'node_modules', 'electron', 'dist', 'electron.exe'), Buffer.alloc(2 * 1024 * 1024))
+  writeFileSync(join(appDir, 'whale-local-25.glb'), Buffer.from('private-test-fixture'))
+  writeFileSync(join(appDir, 'unrelated.js'), '/* a short, unlisted file */')
   const r = env.exports.clientPackage()
   assert.equal(r.ok, true, '打包成功')
-  // 仅扣除唯一的内嵌三维角色数据，源码与其余内容合计仍须小于 1 MiB。
-  let modelBytes = 0
+  // 独立验证客户端清单。两个已有二进制素材必须有且只有一份，不能借它们的名字捎带新内容。
+  const allowed = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js',
+    'packmeta.js', 'behavior.js', 'chat.html', 'PetRound.woff2', 'voice-talk.html', 'voice-talk.js',
+    'house.html', 'house.js', 'package.json', 'README.md', ...loftState.files, 'host.json']
+  let modelBytes = 0, fontBytes = 0
   const zip = r.buffer
   const count = zip.readUInt16LE(zip.length - 22 + 10)
   let ptr = zip.readUInt32LE(zip.length - 22 + 16)
@@ -2323,6 +2328,7 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
     const nameLen = zip.readUInt16LE(ptr + 28)
     names.push(zip.toString('utf8', ptr + 46, ptr + 46 + nameLen))
     if (names.at(-1) === 'loft-maid-data.mjs') modelBytes = zip.readUInt32LE(ptr + 20)
+    if (names.at(-1) === 'PetRound.woff2') fontBytes = zip.readUInt32LE(ptr + 20)
     ptr += 46 + nameLen + zip.readUInt16LE(ptr + 30) + zip.readUInt16LE(ptr + 32)
   }
   assert.ok(names.includes('main.js'), '必须含 main.js')
@@ -2331,8 +2337,15 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
   assert.ok(names.includes('host.json'), '必须含内嵌 host.json')
   assert.equal(names.some((n) => n.includes('node_modules')), false, '不得把 node_modules（electron.exe 等）打进包')
   assert.equal(names.filter(n => n === 'loft-maid-data.mjs').length, 1)
-  assert.ok(modelBytes > 0 && modelBytes < 18 * 1024 * 1024)
-  assert.ok(zip.length - modelBytes < 1024 * 1024, '除角色外的体积应小于 1 MiB')
+  assert.deepEqual([...names].sort(), allowed.sort())
+  assert.equal(new Set(names).size, count)
+  assert.equal(names.some(n => /\.glb$|\.blend$|local-reference|whale-local-|\.log$/i.test(n)), false)
+  const sourceBytes = zip.length - modelBytes - fontBytes
+  t.diagnostic(`客户端 ZIP 共 ${zip.length} B，内置模型 ${modelBytes} B，字体 ${fontBytes} B，源码及其余开销 ${sourceBytes} B`)
+  assert.ok(modelBytes > 0 && modelBytes < 15 * 1024 * 1024)
+  assert.ok(fontBytes > 0 && fontBytes <= 548656)
+  assert.ok(sourceBytes < 672 * 1024, '程序、场景、说明、host.json 和 ZIP 索引合计应小于 672 KiB')
+  assert.ok(zip.length < 16 * 1024 * 1024, '包括模型与字体在内的整个客户端包应小于 16 MiB')
 })
 
 test('同机零退化：未配置 publicBaseUrl 时 host.json / guard 与旧行为一致', async () => {
@@ -2406,6 +2419,14 @@ test('客户端包：/client-package 返回合法 zip（含 main.js 与内嵌远
   }
   assert.ok(files['main.js'], '客户端包里有 main.js')
   assert.ok(files['behavior.js'], '客户端包里有 behavior.js（行为层不能缺）')
+  const hash = data => createHash('sha256').update(data).digest('hex')
+  assert.equal(hash(files['PetRound.woff2']), '71387a213a0b40909dddec2815fdf11389935da717bb23220af2b346b71bdf21')
+  assert.equal(hash(files['loft-maid-data.mjs']), '99db4590c08e1d00ecf3a94bc3bc236a470fb9517654e351aace744921cb9f1a')
+  for (const [name, data] of Object.entries(files)) {
+    if (name === 'host.json') continue
+    assert.match(name, /^[a-z0-9][a-z0-9.-]+$/i)
+    assert.equal(hash(data), hash(readFileSync(join(MODULE_DIR, 'pet-client', name))), name)
+  }
   const host = JSON.parse(files['host.json'].toString('utf8'))
   assert.equal(host.baseUrl, 'https://bot.example.com', 'host.json 内嵌远端地址')
   assert.equal(host.token, env.token, 'host.json 内嵌 token（用户下载即可直连）')

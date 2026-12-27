@@ -1,7 +1,10 @@
-import { H,stairs,sofa,bed,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
-import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
+import { H,stairs,sofa,bed,bedStep,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
+import { FOOTSTEP,flightTime,stairPose,PET_SCALE,runnerLift } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
 import { checkedPlan,MAX_STEPS } from './loft-plan.mjs'
+import { bedMotion,bedStill,bedTime,isBed } from './loft-bedtime.mjs'
+import { walkPath,walkPose,glanceBack,answering } from './loft-pace.mjs'
+import { hop,seatTime } from './loft-hop.mjs'
 
 const clamp=t=>Math.min(1,Math.max(0,t))
 const smooth=t=>clamp(t)**2*(3-2*clamp(t))
@@ -10,15 +13,15 @@ const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a))
 const angle=(a,b,t)=>a+delta(a,b)*t
 const ground=floor=>(floor-1)*H
 const sameSeat=(a,b)=>a.base&&a.spot===b.spot
-const holding=new Set(['desk','bedphone','kitchen','wardrobe','balcony'])
+const holding=new Set(['desk','bedphone','kitchen','wardrobe','balcony','album','nook','reef'])
 const placed=new Set(['drink','dine','cube'])
 const byTable=key=>key==='drink'||key==='cube'
 const tableSpot=key=>key==='drink'?teaReach:reachSpot
 // 下跳已落地、双手完全松开，下一帧才开始伸手。取放共用这个进度。
 const emptyHands=.282
 // 从真正落座、拿好道具或到达落点开始计时。移动和上下楼都不消耗本步时间。
-const stay={kitchen:7,dine:10,drink:7,sofa:5,desk:8,cube:7,balcony:5,wardrobe:5,bedphone:7,
-  sleep:12,play:1.5,upstairs:.65,downstairs:.65,wave:2.1}
+const stay={kitchen:7,dine:10,drink:7,sofa:5,desk:8,cube:7,balcony:7,swing:10,doorway:2,album:14,wardrobe:5,bedphone:7,
+  sleep:12,nook:14,reef:12,play:1.5,upstairs:.65,downstairs:.65,wave:2.1}
 function intent(key){
   const a=activity(key)
   return a?{...a,key}:null
@@ -46,8 +49,8 @@ function schedule(hour,rnd,key,floor,recent,hungry) {
   if(key==='desk'&&rnd()<.55)return ['balcony','drink']
   if(key==='dine')return ['drink','play']
   const pool=floor===1?
-    [['play'],['balcony'],['desk','play'],['sofa','cube'],['drink'],['cube','play'],['play','desk'],['kitchen'],['bedphone','wardrobe']]:
-    [['wardrobe','play'],['play'],['bedphone'],['balcony','desk'],['drink','cube'],['desk'],['play','wardrobe']]
+    [['play'],['balcony'],['desk','play'],['sofa','cube'],['drink'],['cube','play'],['play','desk'],['kitchen'],['bedphone','wardrobe'],['swing','album'],['album','balcony']]:
+    [['wardrobe','play'],['play'],['bedphone'],['balcony','desk'],['drink','cube'],['desk'],['play','wardrobe'],['nook'],['reef','nook']]
   const options=pool.filter(([x])=>x!==key&&!recent.includes(x))
   const choice=options[Math.min(options.length-1,Math.floor(rnd()*options.length))]
   return choice||['play']
@@ -70,6 +73,7 @@ export class Life {
   get stairs(){return this.phase==='stairs'}
   get canDrag(){return !this.stairs&&!['enter','leave','collect','serve','shift'].includes(this.phase)}
   settle(a) {
+    this.replyTurn=null
     const pickup=placed.has(a.key)&&['enter','handoff'].includes(this.phase)
     if(a.key==='dine')this.lastMeal=this.elapsed
     if(a.key!=='stand'&&this.recent.at(-1)!==a.key){
@@ -79,13 +83,25 @@ export class Life {
     this.floor=a.floor;this.current=a;this.yaw=a.yaw
     this.x=a.spot[0];this.z=a.spot[1];this.y=ground(a.floor)+(a.base||0)
     this.sit=a.base&&!a.stand&&a.key!=='sleep'?1:0
-    this.fresh=!!this.motion&&holding.has(a.key)
+    this.fresh=!!this.motion&&holding.has(a.key)&&a.key!=='bedphone'
+    this.deskAge=0
     this.nap=+(a.key==='sleep');this.walk=0;this.age=0;this.motion=null
     this.next=this.elapsed+(a.key==='sleep'?160:23)+this.random()*45
     if(pickup)this.transfer(true,a)
   }
   attention(seconds=85) {
     this.hold=Math.max(this.hold,this.elapsed+seconds)
+  }
+  faceVisitor(yaw,mode){
+    if(this.motion||this.frozen||!['reef','balcony'].includes(this.key))return
+    if(!this.replyTurn)this.replyTurn={...glanceBack(this.yaw,yaw,this.key==='reef'),mode}
+    else this.replyTurn.wait=Math.max(this.replyTurn.wait,.772)
+  }
+  turnStep(dt,leaving=false){
+    const q=this.replyTurn
+    const active=answering(q,dt,leaving)
+    this.yaw=q.yaw
+    if(!active)this.replyTurn=null
   }
   setAuto(enabled){
     this.auto=Boolean(enabled);this.agenda=[]
@@ -209,13 +225,16 @@ export class Life {
       if(a.key!==this.key)this.transfer(false,a)
     }else if((this.key==='bedphone'&&a.key==='sleep')||(this.key==='sleep'&&a.key==='bedphone')){
       this.transition(intent('sleep'),a.key==='sleep',a)
-      this.motion.sharedBed=true;this.motion.duration=3.218
+      this.motion.sharedBed=true;this.motion.duration=bedTime('sleep',true)
     }else if(sameSeat(this.current,a)){
       if(this.key!==a.key)this.motion={kind:'handoff',item:this.current,target:a,age:0,duration:.373}
     }
     else if(this.current.base)this.transition(this.current,false,a)
-    else if(this.key==='wardrobe'||this.key==='balcony'){
-      if(this.key!==a.key)this.motion={kind:'release',item:this.current,target:a,age:0,duration:.36}
+    else if(this.key==='wardrobe'||this.key==='balcony'||this.key==='reef'){
+      // 回话中途改口时，等已抬起的脚踩稳，直接从当前朝向出发。
+      const q=this.replyTurn
+      const duration=q?Math.max(.36,q.duration+.083-q.age):.36
+      if(this.key!==a.key)this.motion={kind:'release',item:this.current,target:a,age:0,duration}
     }
     else return this.plan(a)
     return true
@@ -343,7 +362,11 @@ export class Life {
     const path=route(this.floor,this.pos,to)
     if(!path){this.settle(loose(this.floor,this.pos,this.yaw));return false}
     if(distance(this.pos,to)<.001)this.arrive(target)
-    else this.motion={kind:'walk',path,target,age:0}
+    else {
+      const face=cross?(this.floor===1?Math.PI:0):isBed(target.key)?1.727:target.yaw
+      const pathClock=walkPath(this.floor,this.pos,this.yaw,path,face)
+      this.motion={kind:'walk',pathClock,target,age:0}
+    }
     return true
   }
   arrive(target){
@@ -358,14 +381,14 @@ export class Life {
   }
   transition(item,enter,target){
     this.motion={kind:enter?'enter':'leave',item,target,age:0,initialYaw:this.yaw,
-      duration:item.key==='sleep'?3.834:item.key==='bedphone'?1.265:1.176}
+      duration:isBed(item.key)?bedTime(item.key):seatTime}
   }
   climb(m,dt){
     const from=landing[m.from],to=landing[m.to]
     const t=clamp((m.age+=dt)/flightTime)
     const k=stairPose(m.age,from,to,m.to===2)
     this.x=stairs.x;this.z=k.z;this.y=k.y
-    this.yaw=angle(m.initialYaw,m.to===2?Math.PI:0,smooth(t*19))
+    this.yaw=angle(m.initialYaw,m.to===2?Math.PI:0,smooth(m.age/.29))
     this.stride=k.step;m.stepping=k.amount
     this.walk=smooth(m.age/.168)*smooth((flightTime-m.age)/.172)
     this.floor=this.y>=H*.54?2:1
@@ -376,52 +399,40 @@ export class Life {
   }
   poseTransition(m,dt) {
     const a=m.item,enter=m.kind==='enter'
-    const t=clamp((m.age+=dt)/m.duration),phase=enter?t:1-t
-    const p=m.sharedBed?.282+.718*smooth((phase-.099)/.901):phase
-    const sleep=a.key==='sleep',base=ground(a.floor)
-    const leap=clamp(sleep?p*3.45:p)
-    const jump=smooth((leap-.162)/.651)
-    const shift=sleep?clamp((p-.282)/.487):0
-    const shuffle=shift*5
-    const travel=(Math.floor(shuffle)+smooth(shuffle%1))/5
-    const tuck=sleep?smooth((p-.744)/.256):0
-    const push=Math.sin(shuffle*Math.PI)**2
-    const lift=smooth(shift*11)*(1-tuck)
-    m.shuffle=lift;m.push=push;m.rock=lift*Math.sin(shuffle*Math.PI)
-    m.anticipation=Math.sin(Math.PI*clamp(leap/.286))**2
-    m.air=Math.sin(jump*Math.PI)
-    m.unfold=smooth((shift-.341)*2.275)*(1-tuck)
-    const perch=(u,i)=>mix(a.anchor[i],sleep?activity('bedphone').spot[i]:a.spot[i],u)
-    // 滑出座椅并翻起扶手，腾出横向落脚空间。离座时沿原路径倒放。
-    const swivel=a.key==='desk',dining=a.key==='dine'
-    m.slide=(swivel||dining)?.204*smooth(leap/.392)*smooth((1-leap)/.232):0
-    m.armLift=swivel?1.496*smooth(leap/.34)*smooth((1-leap)/.17):0
-    m.fold=swivel||dining||a.stand?0:smooth(leap/.169)*(1-lift)*(1-tuck)
-    const cross=swivel||dining?smooth((jump-.184)/.723):jump
-    this.x=mix(perch(cross,0),a.spot[0],travel)+m.rock*.044+(swivel?.112*m.air-m.slide*cross:0)
-    this.z=mix(perch(cross,1),a.spot[1],travel)+(dining?.146*m.air-m.slide*cross:0)
-    const perchHeight=sleep?activity('bedphone').base:a.base
-    const height=swivel?.644:dining?.532:sleep||a.key==='bedphone'?.478:a.stand?.336:.381
-    this.y=base+jump*mix(perchHeight,a.base,tuck)+.137*lift+push*.058+m.air*height
-    this.yaw=angle(m.initialYaw,a.yaw,smooth(t*(sleep?7.2:2.97)))+.116*m.rock
-    this.walk=0;this.sit=a.stand?0:smooth((jump-.296)/.699)*(1-tuck)
-    this.nap=tuck
+    const t=clamp((m.age+=dt)/m.duration)
+    if(isBed(a.key)){
+      const b=bedMotion(a,enter,t*m.duration,m.initialYaw,m.sharedBed)
+      m.bedding=b.bedding;m.anticipation=b.crouch;m.air=b.air;m.rock=b.rock
+      this.x=b.x;this.y=H+b.y;this.z=b.z;this.yaw=b.yaw
+      this.walk=0;this.sit=b.sit;this.nap=b.nap
+    }else this.seatMotion(m,a,t,enter)
     if(t<1)return
     if(enter||m.sharedBed){
       this.settle(m.sharedBed?m.target:a)
       if(this.pending)this.request(this.pending,false)
     }else{
-      this.settle(loose(a.floor,a.anchor,a.yaw))
+      this.settle(loose(a.floor,a.anchor,this.yaw))
       this.plan(this.pending||m.target);this.pending=null
     }
+  }
+  seatMotion(m,a,t,enter){
+    const k=hop(a,t,enter)
+    m.hop=k;m.anticipation=k.crouch;m.air=k.air
+    m.slide=k.slide;m.armLift=k.armLift;m.fold=k.fold
+    this.x=k.x;this.z=k.z;this.y=ground(a.floor)+k.y
+    this.yaw=angle(m.initialYaw,a.yaw,smooth(t*2.97))
+    this.walk=0;this.sit=k.sit;this.nap=0
   }
   advance(dt) {
     if(this.frozen)return
     this.elapsed+=dt;this.age+=dt;if(!this.motion)this.wave=Math.max(0,this.wave-dt)
     const m=this.motion
     if(!m){
+      // 另记实际落键时间。等手伸到键盘上再写，挥手时停笔，手放回原位才续写。
+      if(this.key==='desk'&&!this.wave)this.deskAge+=this.fresh?Math.max(0,Math.min(dt,this.age-.49)):dt
       if(this.age>.49)this.fresh=false
-      this.yaw=angle(this.yaw,this.current.yaw,1-Math.exp(-7.5*dt))
+      if(this.replyTurn)this.turnStep(dt)
+      else this.yaw=angle(this.yaw,this.current.yaw,1-Math.exp(-7.5*dt))
       if(this.sequence)this.continuePlan(dt)
       else if(this.auto&&this.elapsed>=Math.max(this.next,this.hold)){
         const hour=this.hour()
@@ -436,6 +447,7 @@ export class Life {
     }else if(m.table)this.moveAlongTable(m,dt)
     else if(m.kind==='collect'||m.kind==='serve')this.collect(m,dt)
     else if(m.kind==='release'){
+      if(this.replyTurn)this.turnStep(dt,true)
       if((m.age+=dt)>=m.duration){
         const goal=this.pending||m.target
         this.pending=null
@@ -449,24 +461,11 @@ export class Life {
       }
     }else if(m.kind==='stairs')this.climb(m,dt)
     else if(m.kind==='walk'){
-      const p=m.path[0],d=distance(this.pos,p)
-      const slow=m.path.length===1?smooth(d/.281):1
-      const speed=.393+.586*Math.min(slow,smooth((m.age+=dt)*3.89))
-      const step=Math.min(d,dt*speed)
-      if(d>1e-6){
-        const dx=(p[0]-this.x)/d,dz=(p[1]-this.z)/d
-        let direction=Math.atan2(dx,dz)
-        const next=m.path[1]
-        if(next)direction=angle(direction,Math.atan2(next[0]-p[0],next[1]-p[1]),.511*smooth(1-d/.32))
-        this.yaw=angle(this.yaw,direction,1-Math.exp(-13*dt))
-        this.stride+=step*Math.PI/FOOTSTEP;this.walk=Math.min(1,this.walk+dt*6.75,slow)
-        this.x+=dx*step;this.z+=dz*step
-      }
-      if(d<=step+1e-6){
-        this.x=p[0];this.z=p[1]
-        m.path.shift()
-        if(!m.path.length)this.arrive(m.target)
-      }
+      const here=walkPose(m.pathClock,m.age+=dt)
+      this.x=here.p[0];this.z=here.p[1];this.yaw=here.yaw
+      this.stride=here.step;this.walk=here.walk
+      m.pace=here
+      if(m.age>=m.pathClock.duration)this.arrive(m.target)
     }else this.poseTransition(m,dt)
   }
   tick(seconds){
@@ -474,6 +473,7 @@ export class Life {
     for(let left=seconds;left>0;left-=1/30)this.advance(Math.min(left,1/30))
   }
   get pose(){
+    if(this.motion?.bedding?.device)return 'bedphone'
     if(['collect','serve','handoff','release'].includes(this.phase))return this.key
     if(this.motion?.table)return this.walk>.05?'walk':'stand'
     if(((this.phase==='leave'&&this.key!=='dine')||this.motion?.sharedBed)&&this.motion.age<.36)return this.key
@@ -500,19 +500,27 @@ export class Life {
         carry:m.carry,grasp:m.grasp,taste:m.taste}
     }
     // 进出座椅时动作名会经过 stand 和 walk，座位类型保持到过渡结束。
-    const typing=this.pose==='desk'?[keystroke(this.age,-1),keystroke(this.age,1)]:null
+    const deskAge=this.deskAge
+    const typing=this.pose==='desk'?[keystroke(deskAge,-1),keystroke(deskAge,1)]:null
     // 床板和坐垫前的最后半步也要收尾。走出狭窄区域后再展开。
     const rest=this.floor===1?sofa:bed
     const c=Math.cos(rest.angle||0),d=Math.sin(rest.angle||0)
     const x=this.x-rest.x,z=this.z-rest.z
     const edge=Math.hypot(Math.max(0,Math.abs(c*x-d*z)-rest.w/2),Math.max(0,Math.abs(d*x+c*z)-rest.d/2))
-    const narrow=smooth((.97-edge)/.33)*(1-this.sit)*(1-this.nap)
+    const fridge=this.floor===1?smooth((.825-Math.hypot(Math.max(0,Math.abs(this.x+1.128)-.46),this.z+2.927))/.37)
+      *smooth((Math.cos(this.yaw)+.21)/.99):0
+    const narrow=Math.max(smooth((.97-edge)/.33),1.64*fridge)*(1-this.sit)*(1-this.nap)
+    const away=this.floor===2?smooth((1.101-Math.hypot(this.x-bedStep.x,this.z-bedStep.z))/.351)
+      *smooth((-Math.sin(this.yaw)+.162)/.813)*(1-this.nap):0
     return {side:m?.side||0,narrow,lean:m?.lean,seat:m?.item?.key??this.key,slide:m?.slide??0,armLift:m?.armLift??0,
-      fold:m?.kind==='collect'?1:(m?.fold??0),typing,step:this.stride,walk:this.walk,
+      fold:m?.kind==='collect'?1:(m?.fold??0),typing,deskAge,step:this.stride,walk:this.walk,pace:m?.pace??this.replyTurn?.pace,
       nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,tea,meal,
-      hold:weight*(putAway?smooth(1-m.age/.36):1),air:m?.air??0,
+      sheets:m?.bedding??bedStill(this.key),atStool:Math.max(m?.bedding?.tail||0,away),
+      hold:m?.bedding?.device?smooth((m.bedding.device-.133)/.79):weight*(putAway?smooth(1-m.age/.36):1),
+      air:m?.air??0,hop:m?.hop,
       brace:m?.shuffle??0,push:m?.push??0,rock:m?.rock??0,crouch:m?.anticipation??0,
-      climb:this.motion?.stepping??0,ascending:this.motion?.to===2,
+      climb:m?.stepping??0,ascending:m?.to===2,flight:this.stairs?clamp(m.age/flightTime):0,
+      footing:this.stairs?{z:this.z,y:this.y+runnerLift(this.z,this.y,this.walk),yaw:this.yaw}:null,
       greet:this.wave>0&&!this.motion&&this.key!=='sleep',waveTime:2.1-this.wave,
       greeting:this.motion||this.key==='sleep'?0:smooth((2.1-this.wave)*3.75)*smooth(this.wave*3.75),climbing:this.stairs}
   }

@@ -2,8 +2,8 @@
 export const MAX_STEPS=8
 export const labels=Object.freeze({
   sofa:'坐沙发',drink:'喝茶',cube:'玩魔方',dine:'吃饭',desk:'用电脑',play:'散步',
-  kitchen:'做点心',balcony:'看风景',bedphone:'看手机',sleep:'睡觉',wardrobe:'照镜子',
-  wave:'挥手',upstairs:'上楼',downstairs:'下楼'
+  kitchen:'做点心',balcony:'去海边',bedphone:'看手机',sleep:'睡觉',wardrobe:'照镜子',
+  wave:'挥手',upstairs:'上楼',downstairs:'下楼',swing:'坐秋千',doorway:'回客厅',album:'看画册',nook:'窗边看书',reef:'看小鱼'
 })
 const controls=new Set(['stop','next','pause','resume'])
 const controlWords=[
@@ -19,7 +19,11 @@ const actions=[
   ['sleep','(?:上楼|上床|到床上|床上|回房间|回卧室|二楼)?(?:睡(?:觉觉?|一觉|个觉|觉去|吧)?|碎觉觉?|休息(?:休息)?|躺下|睡一会儿?)|上床'],
   ['desk','(?:用|玩|打开)?电脑|打字|办公|写代码'],['kitchen','厨房|做(?:饭|点心|蛋糕)'],
   ['cube','(?:玩|转)(?:个|一下)?魔方'],['play','(?:随便)?(?:散(?:散)?步|走(?:一走|走|动)|逛逛)'],
-  ['bedphone','(?:玩|看|刷)(?:一会儿?)?手机'],['balcony','(?:去)?阳台|看看?风景|看窗外|看看?窗外'],
+  ['bedphone','(?:玩|看|刷)(?:一会儿?)?手机'],['balcony','(?:去)?阳台|看看?风景|看看?窗外|(?:出去|出门|去外面|到外面)?(?:看看?海|看风景)|花园|海边|栈桥|出门|出去走走|去花园逛逛'],
+  ['swing','(?:到|去)?(?:花园里?)?(?:坐|荡|玩)?(?:一会儿?)?秋千'],['doorway','回(?:到)?(?:屋里?|客厅|房子里|小屋)|进屋|进客厅'],
+  ['album','(?:到|去)?(?:露台上?)?(?:看|读|翻)(?:一会儿?|一看|看|一翻|翻)?(?:书|画册|绘本)'],
+  ['nook','(?:在|到|去)?(?:二楼|阁楼|楼上|上楼|窗边|窗台|窗前|卧室)(?:的?窗边|窗台|坐着)?(?:看|读|翻)(?:一会儿?|一看|看|一翻|翻)?(?:书|画册|绘本)'],
+  ['reef','(?:去|到)?(?:二楼|阁楼|楼上|卧室|上楼)?(?:去)?(?:(?:看|观赏)(?:一会儿?|一下|一看|看)?(?:小鱼(?:儿)?|金鱼|热带鱼|鱼缸|水族箱|海水缸)|(?:鱼缸|水族箱)(?:那儿|那里|前面?|旁边|边上))'],
   ['upstairs','上楼|二楼'],['downstairs','下楼|一楼'],['wardrobe','照(?:照)?镜子|试衣服'],
   ['wave','挥(?:挥)?手|打个招呼|招手'],
 ].map(([id,words])=>[id,new RegExp('^(?:'+words+')$')])
@@ -31,7 +35,17 @@ const unsuffix=text=>text.replace(/(?:一下|一会儿?)?(?:吧|叭|啦|呀|哦|
 export function commandIn(text){
   const cmd=unsuffix(unaddress(compact(text)).replace(/^(?:去给我|去|来|到)/,''))
     .replace(/^(上楼|回房间|回卧室|上床|二楼)去/,'$1')
-  return actions.find(([,pattern])=>pattern.test(cmd))?.[0]||''
+  const single=value=>actions.find(([,pattern])=>pattern.test(value))?.[0]||''
+  if(/^(?:海边|栈桥|码头|海边的?栈桥)(?:上|那边)?(?:去)?(?:看看?(?:海|风景)|吹吹?海?风)$/.test(cmd))return 'balcony'
+  if(/^(?:带我去|陪我去)(?:海边|栈桥)?(?:看看?海|吹吹?海风)$/.test(cmd))return 'balcony'
+  if(/^(?:外面|出去|出门|下楼)(?:去)?(?:花园里?)?(?:坐|荡|玩)(?:一会儿?)?秋千$/.test(cmd))return 'swing'
+  // 直接去室内目标的路径本身就经过推拉门，不在门口额外站一轮。
+  const inside=cmd.replace(/^(?:(?:回到?|进)(?:屋里?|客厅|小屋|家里?)(?:去)?|回去)/,'')
+  if(inside&&inside!==cmd){
+    const target=single(inside)
+    if(['sofa','drink','dine','cube','desk','kitchen','sleep','bedphone','nook','reef','wardrobe'].includes(target))return target
+  }
+  return single(cmd)
 }
 
 export function checkedPlan(value){

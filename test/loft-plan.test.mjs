@@ -154,7 +154,7 @@ test('所有动作可串接，包括睡醒后挥手；点家具、地板或拖�
   }
 })
 
-test('十四种动作两两衔接，分别执行、停止、跳过、改口和快速连续改口',()=>{
+test('含新家具和海边的所有动作两两衔接，分别执行、停止、跳过、改口和快速连续改口',()=>{
   let seed=332,count=0
   const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/2**32)
   for(const from of Object.keys(labels))for(const to of Object.keys(labels)){
@@ -179,5 +179,6 @@ test('十四种动作两两衔接，分别执行、停止、跳过、改口和�
       count++
     }
   }
-  assert.equal(count,980)
+  for(const expected of ['swing','album','doorway','nook','reef'])assert.ok(Object.hasOwn(labels,expected))
+  assert.equal(count,Object.keys(labels).length**2*5)
 })

@@ -11,7 +11,60 @@
 <body>
   <canvas id="world" tabindex="0" aria-label="大肥鱼的三维小屋。点地板移动，拖动画面转动镜头，滚轮缩放。"></canvas>
   <section id="boot">
-    <div class="splash"><div class="island" data-icon="whale"></div><h1>大肥鱼的家</h1><p id="load">正在收拾小屋…</p>
+    <div class="splash">
+      <svg class="harbour" viewBox="0 0 320 219" aria-hidden="true">
+        <defs>
+          <linearGradient id="dawn" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#87b9db"/><stop offset=".51" stop-color="#ffdfad"/><stop offset="1" stop-color="#fff6d9"/>
+          </linearGradient>
+          <linearGradient id="lagoon" x1="0" y1="0" x2=".2" y2="1">
+            <stop stop-color="#72cfce"/><stop offset=".66" stop-color="#478aad"/><stop offset="1" stop-color="#365d8c"/>
+          </linearGradient>
+          <clipPath id="shoreline"><circle cx="160" cy="109" r="94"/></clipPath>
+        </defs>
+        <circle cx="160" cy="109" r="102" fill="#fffbef" stroke="#e4c597" stroke-width="1"/>
+        <circle cx="160" cy="109" r="98" stroke="#e4c597" stroke-dasharray="1 5" stroke-width="1.5"/>
+        <g clip-path="url(#shoreline)">
+          <circle cx="160" cy="109" r="95" fill="url(#dawn)"/>
+          <circle cx="137" cy="83" r="27" fill="#fff4ce"/>
+          <path fill="#fff7e0" opacity=".89" d="M56 77Q64 68 79 69Q84 54 103 66Q121 61 134 74L165 77ZM144 47L188 44Q202 33 212 41Q226 24 255 47Z"/>
+          <path fill="#889cb0" d="M51 95L78 88L95 91L108 86L134 99L197 95L217 74L247 64L275 103L56 144Z"/>
+          <path fill="#568092" d="M55 92Q82 83 116 104L184 97L226 83L271 90V132H52Z"/>
+          <path fill="url(#lagoon)" d="M50 101H270V209H50Z"/>
+          <path stroke="#ffecc1" stroke-width="2" d="M89 108h34m6 0h17m-33 8h40m-20 6h16m-38 6h26"/>
+          <g transform="translate(195 42)">
+            <path fill="#fff7df" d="M-7 16H7L11 63H-12Z"/>
+            <path fill="#c1674b" d="M-9 26H8L9 39H-10ZM-8 4L0-3L8 4V6H-8Z"/>
+            <path fill="#385373" d="M-8 6H8V16H-8ZM-11 15H11V19H-11ZM-2 23H2V28H-2ZM-2 45H2V53H-2Z"/>
+            <path fill="#ffd888" d="M-5 8H-2V14H-5ZM0 8H5V14H0Z"/>
+            <path stroke="#385373" d="M0-6V0M-10 15V11H10V15"/>
+          </g>
+          <path fill="#426769" d="M144 106L169 99L201 96L212 87L219 93L253 83L266 114L175 111Z"/>
+          <path fill="#ffe7bd" d="M214 96V80L224 71L234 80V96Z"/>
+          <path fill="#c37057" d="M207 83L224 68L240 83H234L224 74L214 83Z"/>
+          <path fill="#385373" d="M220 96V86H226V96ZM163 99L171 72L178 100ZM234 96L241 62L251 96Z"/>
+          <path fill="#354f68" d="M145 106L197 101L233 95L260 97L266 117L197 113Z"/>
+          <path class="sailing" fill="#fff5db" d="M93 116L110 84V116ZM113 116V96L126 116ZM88 119H128L122 124H96Z"/>
+          <path fill="#71bbb9" d="M54 128Q88 114 132 134T217 126Q245 115 269 125V216H54Z"/>
+          <path fill="#3c87a2" d="M52 146Q85 156 128 137Q148 128 184 140T259 139V208H53Z"/>
+          <g class="whale-boat">
+            <path fill="#28476f" d="M196 156C186 142 191 122 208 125C214 126 218 131 218 139Q236 127 245 141Q245 150 222 151Q210 151 203 162C178 198 112 178 115 152Q131 117 158 132Q176 141 196 156"/>
+            <ellipse cx="155" cy="152" rx="42" ry="33" fill="#355f93"/>
+            <ellipse cx="151" cy="168" rx="35" ry="15" fill="#f2e9d2"/>
+            <path fill="#28476f" d="M166 151Q187 151 181 169Q166 169 166 151"/>
+            <circle cx="133" cy="145" r="3.3" fill="#162e4b"/>
+            <circle cx="134" cy="144" r="1.1" fill="#fff"/>
+            <ellipse cx="135" cy="152" rx="5" ry="2.3" fill="#fbb79a"/>
+            <path stroke="#223756" d="M118 150Q122 155 126 151"/>
+            <path fill="#fff8e3" d="M148 115Q130 104 129 111Q129 116 148 115M149 113Q146 94 156 99Q161 103 149 113"/>
+          </g>
+          <path fill="#386a96" d="M62 165Q105 148 143 165T221 164L255 159V215H62Z"/>
+          <path stroke="#83caca" d="M79 161Q110 151 145 166T218 165M119 178H152M137 185H177M181 182H195"/>
+        </g>
+        <g stroke="#435c77" stroke-width="2.4"><path d="M82 40Q91 38 99 46Q102 36 112 35M116 26Q122 25 126 30Q128 24 135 23"/></g>
+        <g fill="#d7a45f"><path d="M45 87L48 98L58 101L48 104L45 115L42 104L32 101L42 98ZM270 129L273 138L282 141L273 144L270 153L267 144L258 141L267 138Z"/><circle cx="27" cy="123" r="2"/><circle cx="292" cy="134" r="2"/></g>
+      </svg>
+      <h1>大肥鱼的家</h1><p id="load" role="status">正在收拾小屋…</p>
       <div class="progress"></div>
       <div id="recover" hidden><button id="retry">重试</button><button id="classic">原版小屋</button><button id="back">返回桌面</button></div>
     </div>

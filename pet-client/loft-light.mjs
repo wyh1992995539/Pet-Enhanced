@@ -1,4 +1,25 @@
 import { T } from './loft-forms.mjs'
+import { H,stairs,borderLights,swing,pier,garden,gate,localXZ } from './loft-layout.mjs'
+
+// 在深度还原的表面上算小灯的漫反射。无需给数百万个顶点增加十几盏动态点光源。
+const gl=n=>n.toFixed(5)
+function pool(position,reach,gain=1){
+  return 'w+='+gl(gain)+'*falloff(p-vec3('+position.map(gl).join(',')+'),'+gl(1/(reach*reach))+');'
+}
+const outside=borderLights.map(lamp=>pool(lamp,2.39,1.156))
+for(const s of [-1,1]){
+  const [x,z]=localXZ(swing,1.13*s,.574)
+  outside.push(pool([x,1.009,z],2.298,1.237))
+  outside.push(pool([gate.x+s*2.172,1.584,gate.z-.46],2.647,1.037))
+  for(const z of [garden.edge,pier.end+.125]){
+    outside.push(pool([pier.x+s*(pier.half-.126),.865,z],2.294,1.378))
+  }
+}
+const guides=[]
+for(let i=1;i<stairs.count;i+=3){
+  const z=stairs.start+(stairs.end-stairs.start)*i/stairs.count
+  guides.push(pool([stairs.x-.612,H*(i+1)/stairs.count-.094,z+.058],.553,1.773))
+}
 
 // 深度缓冲只在显卡内使用。还原视空间位置，估算近距离接触遮蔽，并给高亮处保留柔和的过渡。
 const screen=`
@@ -57,7 +78,7 @@ float aperture(vec3 p){
     /mix(vec2(1.905,1.365),vec2(1.745,.722),high);
   float lit=(1.-smoothstep(.873,1.002,abs(frame.x)))*(1.-smoothstep(.891,1.,abs(frame.y)));
   float bars=smoothstep(.024,.088,abs(fract(frame.x*2.)-.5));
-  return lit*(.45+.55*bars);
+  return lit*(.21+.79*bars);
 }
 vec3 lightVolume(){
   if(night>.5||haze==0.)return vec3(0.);
@@ -73,10 +94,47 @@ vec3 lightVolume(){
     density+=aperture(p)*inside*exp(-.248*(p.z+3.77));
   }
   float forward=pow(max(dot(ray,normalize(vec3(.526,.494,-1.))),0.),4.);
-  return vec3(1.,.825,.583)*min(.169,density*dist*(.002+.0049*forward));
+  return vec3(1.,.825,.583)*min(.173,density*dist*(.0024+.0056*forward));
+}
+float falloff(vec3 q,float scale){
+  float d=dot(q,q)*scale;
+  float u=max(0.,1.-d);
+  return u*u/(1.+6.*d);
+}
+vec3 spill(vec3 c,vec3 p){
+  if(abs(p.x)>6.9||p.z< -16.35||p.y<-.67||p.z>4.1||p.y>7.)return c;
+  if(night<.5){
+    if(p.z< -3.774||haze==0.)return c;
+    float sunlight=aperture(p);
+    float bounce=falloff(vec3((p.x-1.414)*.61,p.y-1.,p.z+3.85),.082);
+    return c*(vec3(1.)+vec3(.148,.102,.045)*sunlight+vec3(.132,.131,.122)*bounce)
+        +vec3(.029,.022,.012)*sunlight*exp(-.153*(p.z+3.77));
+  }
+  float w=0.;
+  if(p.z< -3.06){
+    ${outside.join('\n    ')}
+    // 门里透出的灯光落在台阶和廊板上，路灯的光不延伸到海面。
+    vec3 q=vec3(max(0.,abs(p.x-1.414)-1.62),p.y-1.36,p.z+3.889);
+    w+=1.027*falloff(q,.067);
+    w*=1.48-.73*smoothstep(.045,.823,p.y);
+    w*=smoothstep(-.664,-.088,p.y)*smoothstep(3.06,3.916,-p.z);
+  }else if(p.x< -4.21){
+    ${guides.join('\n    ')}
+    float run=clamp(3.02-p.z,0.,4.4);
+    vec3 line=vec3(p.x+5.343,p.y-run*.718,p.z-3.02+run);
+    w+=.183*falloff(line,.535)*smoothstep(4.21,4.695,-p.x);
+  }else if(p.y<3.1){
+    vec3 q=p-vec3(-1.085,.939,1.258);
+    w+=.244*falloff(q*vec3(.727,.783,.774),.15);
+  }
+  // 漫反射只补暗部。保留海蓝眼睛、白围裙和玻璃灯罩本来的层次。
+  float shade=1.-.853*smoothstep(.116,.681,max(c.r,max(c.g,c.b)));
+  vec3 glow=(vec3(.071,.036,.011)+c*vec3(2.256,1.413,.546))*min(1.145,w)*shade;
+  return c+glow;
 }
 void main() {
-  vec3 c=texture2D(surface,coords).rgb+lightVolume();
+  vec3 world=(cameraWorld*vec4(point(coords),1.)).xyz;
+  vec3 c=spill(texture2D(surface,coords).rgb,world)+lightVolume();
   float q=contact();
   gl_FragColor=vec4(c,q);
 }`

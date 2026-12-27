@@ -25,16 +25,19 @@ svg {width:21px;height:21px;display:block;stroke-width:1.72;stroke:currentColor;
 #world[data-hit="pick"] {cursor:pointer}
 #world[data-hit="floor"] {cursor:crosshair}
 #world[data-drag] {cursor:grabbing}
-#boot {display:grid;place-content:center;background:radial-gradient(ellipse at 50% 80%,#fff9e9,#f6eee2 62%,#e8dbcb);z-index:12}
+#boot {display:grid;place-content:center;background:radial-gradient(ellipse at 50% 61%,#fffdf6 12%,#fff6e7 54%,#f4e7d6);z-index:12}
 .splash {text-align:center}
-.splash h1 {margin:16px 0 4px;font-size:22px;font-weight:650;letter-spacing:.09em}
+.splash h1 {margin:14px 0 3px;font-size:24px;font-weight:650;letter-spacing:.105em;color:#24476a}
 .splash p {margin:6px 0 20px;color:var(--muted)}
-.island {display:inline-grid;place-items:center;width:76px;height:76px;border-radius:46% 54% 56% 44%;background:var(--accent);color:white;animation:float 2.6s ease-in-out infinite}
-.island svg {width:47px;height:47px;stroke-width:1.3}
-@keyframes float {50%{transform:translateY(-7px) rotate(-6deg)}}
+.harbour {margin:auto;width:min(342px,75vw,58vh);height:auto;stroke:none;filter:drop-shadow(0 9px 12px #90683824)}
+.whale-boat,.sailing {animation:float 2.9s ease-in-out infinite;transform-origin:162px 144px}
+.sailing {animation:leeward 8s ease-in-out infinite alternate}
+@keyframes float {50%{transform:translateY(-4px) rotate(-4deg)}}
+@keyframes leeward {from{transform:translateX(-18px)}to{transform:translateX(12px)}}
 .progress {width:174px;height:4px;border-radius:12px;overflow:hidden;background:#ddd5cb;margin:auto}
 .progress:after {content:"";display:block;width:55%;height:4px;border-radius:12px;background:#77a1bd;animation:travel 1.3s infinite ease-in-out alternate}
 @keyframes travel {to{transform:translateX(82%)}}
+@media(prefers-reduced-motion:reduce){.sailing,.whale-boat,.progress:after{animation:none}}
 .splash:has(#recover:not([hidden])) .progress {display:none}
 #recover button,#switchClassic {background:#eee5d8;border-radius:12px;padding:8px 12px;margin:3px}
 #recover button:first-child {color:white;background:var(--accent)}
@@ -145,6 +148,11 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 #talk i {background:#f1aa6a;position:absolute;right:4px;top:0;border:1px solid white;border-radius:50%;width:12px;height:12px}
 .card {position:absolute}
 #actions {bottom:calc(var(--edge) + 81px)}
+@media(max-width:870px) {
+  #actions {display:grid;grid-template-columns:repeat(6,1fr)}
+}
+#actions button[data-action="nook"]{white-space:nowrap}
+@media(max-width:600px){#actions button[data-action="nook"]{font-size:10px}}
 #settings {width:284px;top:calc(var(--edge) + 60px);right:var(--edge);padding:18px 21px 14px;z-index:3}
 h2 {font-size:16px;margin:0 0 11px}
 #settings label {display:flex;justify-content:space-between;align-items:center;margin:7px 0}

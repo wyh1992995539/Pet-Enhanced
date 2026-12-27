@@ -1,4 +1,6 @@
 // 木纹、釉色、编织物与远景均为确定性的本地程序材质，无外部纹理请求。
+import { braidTexture } from './loft-textiles.mjs'
+import { Scenery,blend } from './loft-scenery.mjs'
 import { T, TAU, v, rng, mesh, mat, block, ball, group, canvasTexture, clamp, cyl, bar, tube, sweep, spin, batch, mix } from './loft-forms.mjs'
 export const oak=0xc48756, honey=0xe3a677, lightOak=0xe7b47f, darkWood=0x95583d, edge=0x74402d,
   cream=0xfff1d9, linen=0xf9e4cf, enamel=0x7291b1, mist=0xaec9d8, indigo=0x344965, ink=0x263349,
@@ -52,26 +54,6 @@ function gingham(ctx,w,h) {
     ctx.fillRect(i-1.25,0,2.5,h);ctx.fillRect(0,i-1.25,w,2.5)
   }
 }
-function rugs(ctx,w,h){
-  const rand=rng(4892)
-  ctx.fillStyle='#f6eadd'
-  ctx.fillRect(0,0,w,h)
-  ctx.translate(w/2,h/2)
-  for(let r=3;r<w*.506;r+=9.83){
-    const n=Math.ceil(TAU*r/8)
-    ctx.strokeStyle='#bfa087'
-    ctx.lineWidth=10;ctx.beginPath();ctx.arc(0,0,r,0,TAU);ctx.stroke()
-    for(let j=0;j<n;j++){
-      const a=j*TAU/n
-      ctx.save();ctx.rotate(a);ctx.translate(r,0);ctx.rotate(.7)
-      ctx.beginPath();ctx.ellipse(0,0,6.2,2.89,0,0,TAU)
-      ctx.fillStyle=rand()>.4?'#efdbca':'#efd6bd'
-      ctx.fill();ctx.strokeStyle='#fff5e5';ctx.lineWidth=1.47
-      ctx.beginPath();ctx.ellipse(0,-1.16,5.27,1.21,0,3.43,6.32);ctx.stroke()
-      ctx.restore()
-    }
-  }
-}
 function photo(ctx,w,h){
   const r=rng(674)
   const grad=ctx.createLinearGradient(0,0,0,h)
@@ -101,7 +83,7 @@ export function finishes() {
   const wood=c=>surface(c,grainTex)
   const fabric=c=>surface(c,cloth)
   const plaid=surface(0xfff9f2,check)
-  const rug=surface(0xfff6e5,canvasTexture(1024,1024,rugs))
+  const rug=surface(0xfffcf6,canvasTexture(1536,1536,braidTexture))
   const art=canvasTexture(512,512,photo)
   const smudge=canvasTexture(128,128,(ctx,w,h)=>{
     const g=ctx.createRadialGradient(64,64,0,64,64,64)
@@ -158,56 +140,109 @@ export function frame(g,f,x,y,z,w,h) {
   mesh(b,new T.PlaneGeometry(w-.124,h-.124),mat(0xfaf7f2,{map:f.art}),0,0,.032)
   return b
 }
+// 叶片的中脉接在枝条上。不同叶保留弧度和扭转，朝窗一侧略薄。
+function foliage(leaves,base,theta,length,lift,width,curve,color,roll=.05){
+  const dx=Math.sin(theta),dz=Math.cos(theta),span=Math.hypot(length,lift)
+  const nx=-lift*dx/span,ny=length/span,nz=-lift*dz/span
+  let last
+  for(let i=0;i<=6;i++){
+    const t=i/6,w=width*Math.sin(Math.PI*t)**.812*(1.25-.59*t),at=leaves.p.length/3
+    const x=base[0]+dx*t*length,y=base[1]+t*lift+curve*Math.sin(t*Math.PI),z=base[2]+dz*t*length
+    const hint=.803+.309*t
+    for(const j of [-1,0,1]){
+      const d=w*j,h=roll+.235*t,b=Math.abs(j)
+      const n=.374*j-h
+      leaves.vertex(x+dz*d,y+d*h-.213*w*b,z-dx*d,nx+dz*n,ny+.29,nz-dx*n,color,hint*(1-.165*b+.067*j),t,b)
+    }
+    if(i)for(let j=0;j<2;j++){
+      const a=last+j,b=at+j
+      leaves.i.push(a,b,a+1,a+1,b,b+1)
+    }
+    last=at
+  }
+}
+function sprout(p,leaves){
+  leaves.finish(p,'新叶',mat(0xffffff,{side:T.DoubleSide,vertexColors:true}),true)
+}
 export function pot(g,f,x,y,z,s=1,seed=3,flowers=false,c=0xf4e2c9){
-  const r=rng(seed)
+  const r=rng(seed),leaves=new Scenery(),wood=new Scenery()
   const p=group(g,'盆栽',x,y,z)
   p.scale.setScalar(s)
-  spin(p,c,0,0,0,[[.09,0],[.124,.012],[.148,.107],[.15,.193],[.159,.196],[.158,.218],[.139,.22],[.132,.165],[0,.155]],20)
+  spin(p,c,0,0,0,[[0,0],[.117,.002],[.13,.034],[.15,.183],[.161,.192],[.161,.218],[.141,.219],[.132,.165],[0,.155]],26)
   cyl(p,0x725342,0,.19,0,.141,.019,.141,16)
-  cyl(p,0xbd9c76,0,.204,0,.159,.014)
-  for(let i=0;i<(flowers?9:16);i++){
-    const a=i*TAU*.382,k=.06+r()*.195
-    const dx=Math.sin(a),dz=Math.cos(a),h=(flowers?.44:.334)+r()*.259
-    const top=[dx*k,h,dz*k]
-    bar(p,0x667136,[0,.176,0],top,.005,.004,5)
-    for(let j=1;j<=2;j++){
-      const st=[dx*k*.68,.169+(h-.169)*.65,dz*k*.68]
-      const face=[dx+.38*(r()-.5),.12,dz+.38*(r()-.5)]
-      const pt=[st[0]+.1*dx,st[1]+.122,st[2]+.106*dz]
-      const t=j===1?pt:top
-      const o=ball(p,[0x51763c,0x739747,0x82a157,0x97ae61,0x4d6f42][Math.floor(r()*5)],...t,.043,.131,.015,7)
-      o.rotation.order='YXZ'
-      o.rotation.y=a+j*.14;o.rotation.x=.37+r()*.86
-    }
-    if(flowers){
-      const flower=group(p,'',...top);flower.rotation.y=a;flower.rotation.x=-.58
-      for(let k=0;k<6;k++)ball(flower,i%2?0xfffcee:0xffe3cb,Math.sin(k*TAU/6)*.038,Math.cos(k*TAU/6)*.038,0,.027,.039,.019,7).rotation.z=-k*TAU/6
-      ball(flower,0xe9b251,0,0,.009,.026,.025,.021,8)
-    }
+  for(const dy of [.035,.061,.183]){
+    const R=.127+dy*.154
+    cyl(p,dy===.183?brass:mist,0,dy,0,R+.002,.007,R+.001,26)
   }
+  for(let i=0;i<(flowers?8:17);i++){
+    const a=i*TAU*.382,k=.064+r()*.165
+    const dx=Math.sin(a),dz=Math.cos(a),h=(flowers?.438:.313)+r()*.239
+    const top=[dx*k,h,dz*k],low=[dx*.028,.192,dz*.028]
+    wood.rod(low,top,.006,.004,0x667136,5)
+    for(let j=0;j<3;j++){
+      const aa=a+(j===2?0:j?1.28:-1.146),t=[.411,.663,.982][j]
+      const start=low.map((v,i)=>mix(v,top[i],t))
+      const e=flowers?.686:1
+      foliage(leaves,start,aa,(.089+r()*.092)*e,(.043+r()*.152)*e,(.039+r()*.049)*e,.026,
+        blend(0x3e7452,0xabc469,.139+j*.213+r()*.352),r()-.47)
+    }
+    if(!flowers)continue
+    const d=.054+r()*.046
+    const flower=group(p,'小雏菊',...top)
+    flower.rotation.order='YXZ'
+    flower.rotation.y=a;flower.rotation.x=-.468-r()*.839
+    for(let k=0;k<10;k++){
+      const t=k*TAU/10
+      const petal=ball(flower,i%3?0xfff9ec:0xffdcc2,Math.sin(t)*d*.606,Math.cos(t)*d*.606,.011,d*.184,d*.471,.013,7)
+      petal.rotation.z=-t
+    }
+    ball(flower,0xe9b251,0,0,.015,d*.342,d*.342,.024,10)
+  }
+  wood.finish(p,'枝条',null,true)
+  sprout(p,leaves)
   f.shadow(p,0,.004,0,.495,.4,.32)
   return p
 }
 export function olive(g,f,x,z) {
-  const p=group(g,'橄榄树',x,0,z),r=rng(25)
-  spin(p,cream,0,0,0,[[.21,0],[.269,.017],[.334,.19],[.30,.436],[.255,.478],[.277,.494],[.276,.54],[.238,.522],[0,.30]],24)
-  cyl(p,0x5a4130,0,.495,0,.238,.004)
-  tube(p,0x745033,[[0,.44,0],[.015,.71,0],[-.056,1.03,.004],[.05,1.24,0],[.124,1.68,-.04]],.032,13,6)
-  for(let i=0;i<16;i++){
-    const a=i*2.4,h=.67+i*.057,dx=Math.sin(a),dz=Math.cos(a),l=.218+r()*.305
-    const start=[.037,h,0],end=[l*dx,h+.328+r()*.237,l*dz]
-    bar(p,0x795336,start,end,.014,.004,6)
-    for(let j=0;j<11;j++){
-      const k=.25+r()*.78
-      const ax=a+(j%2?1:-1)*(.55+r()*.98)
-      const p0=start.map((u,i)=>mix(u,end[i],k))
-      const off=[.102*Math.sin(ax),.065+r()*.108,.113*Math.cos(ax)]
-      const p1=p0.map((x,i)=>x+off[i])
-      const o=ball(p,[0x50723d,0x759043,0x576f36,0x8c984b,0x8aaa58][j%5],...p1,.049,.128,.014,7)
-      o.rotation.order='YXZ';o.rotation.y=ax;o.rotation.x=1.35-r()*.79
-      bar(p,0x66743c,p0,p1,.004,.003,4)
+  const p=group(g,'橄榄树',x,0,z),r=rng(25),leaves=new Scenery(),wood=new Scenery()
+  spin(p,cream,0,0,0,[[0,0],[.208,0],[.259,.027],[.292,.109],[.32,.221],[.309,.355],[.274,.458],[.254,.479],[.274,.501],[.274,.535],[.238,.533],[0,.3]],32)
+  for(const [y,radius,height,tint] of [[.064,.276,.016,enamel],[.086,.286,.011,mist],[.422,.293,.012,brass],[.513,.276,.02,brass]]){
+    spin(p,tint,0,y,0,[[radius-.009,-height/2],[radius,-height/2],[radius,height/2],[radius-.009,height/2]],36)
+  }
+  cyl(p,0x544436,0,.495,0,.238,.004)
+  for(let i=0;i<56;i++){
+    const a=i*2.39,d=.046+.163*r()
+    wood.mound(d*Math.sin(a),.498,d*Math.cos(a),.026,.017,.02,[0x886c52,0xaa957a,0xaa815e][i%3],6,3,a,.11)
+  }
+  const trunk=new T.CatmullRomCurve3([[0,.433,0],[.03,.715,0],[-.051,1.021,.027],[.014,1.28,.032],[-.063,1.446,.031],[-.069,1.863,-.031]].map(pt=>v(...pt)))
+  const point=t=>trunk.getPoint(t).toArray()
+  for(let i=0;i<30;i++)wood.rod(point(i/30),point((i+1)/30),.045-.0012*i,.044-.0012*i,0x745033,10,0)
+  for(let i=0;i<22;i++){
+    const a=i*2.4,u=i/22,dx=Math.sin(a),dz=Math.cos(a)
+    const start=point(.234+u*.736),L=(.246+r()*.169)*(1.112-.59*u*u)
+    const end=[start[0]+dx*L,start[1]+(.234+r()*.191)*(1.28-.587*u),start[2]+dz*L]
+    const along=t=>start.map((v,k)=>mix(v,end[k],t)-(k===1?.044*Math.sin(t*Math.PI):0))
+    for(let k=0;k<6;k++)wood.rod(along(k/6),along((k+1)/6),.015-k*.002,.013-k*.002,0x735b3f,7,0)
+    for(let k=0;k<6;k++){
+      const u=.187+.153*k,here=along(u),side=a+(k%2?1:-1)*(.53+r()*1.106)
+      const length=.086+r()*.086
+      const tip=[here[0]+length*Math.sin(side),here[1]+.041+r()*.115,here[2]+length*Math.cos(side)]
+      wood.rod(here,tip,.0049,.0028,0x81723f,5)
+      for(let j=0;j<5;j++){
+        const leaf=here.map((v,n)=>mix(v,tip[n],.282+.178*j))
+        const axis=side+(j===4?0:(j%2?1:-1)*(1.4-.17*j))
+        const green=blend(0x35634a,0x94b360,.12+.079*k+r()*.45)
+        foliage(leaves,leaf,axis,.077+r()*.073,-.038+.163*r(),.021+r()*.014,.019,green,r()-.5)
+      }
+      if(k>1&&r()>.696){
+        const o=[here[0]+.023*dx,here[1]-.047,here[2]+.023*dz]
+        wood.rod(here,o,.003,.002,0x88874d,5)
+        wood.mound(...o,.018,.027,.019,0x4b4d26,8,5,0,.02,r()>.318?0x929947:0x5c424a)
+      }
     }
   }
+  sprout(p,leaves)
+  wood.finish(p,'木枝与果实',null,true)
   f.shadow(p,0,.006,0,1.21,.815,.48)
   return p
 }

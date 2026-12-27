@@ -171,7 +171,7 @@ export async function createMaid(local){
     mixer.update(0)
     n[125].visible=sit<.994;n[127].visible=false
     follow({settle:1,stair:state.stair,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
-      air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,
+      air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,lag:state.pace?.lag,
       greet:action==='wave'?1:(state.greeting??+!!state.greet),voice:+!!state.talk},apply)
     const f=pet.faceState.feeling
     if(f){
@@ -208,8 +208,11 @@ export async function createMaid(local){
     // 下楼时让后发的外卷跟着抬尾向前收，越过后面的台阶。
     if(state.stair){
       const sweep=state.stair
-      joints.Cascade.scale.z-=.27*sweep
-      joints.Cascade.scale.y-=.089*sweep
+      const tucked=(state.climb||0)*walk*sweep
+      joints.Cascade.scale.z-=.27*sweep+.056*tucked
+      joints.Cascade.scale.y-=.089*sweep+.057*tucked
+      joints.Tide_L.scale.y-=.031*tucked
+      joints.Tide_R.scale.y-=.031*tucked
       joints.Tide_L.scale.z-=.21*sweep
       joints.Tide_R.scale.z-=.21*sweep
     }
@@ -242,6 +245,16 @@ export async function createMaid(local){
       joints.Tide_R.scale.y-=.086*fold
     }
     const narrow=(state.narrow||0)*(1-.75*curl)
+    const scooped=(state.atStool||0)*(1-chair)
+    if(scooped){
+      joints.Caudal.rotation.x+=.652*scooped*(1-.69*air)
+      joints.Caudal.quaternion.premultiply(sideTurn.setFromAxisAngle(vertical,1.649*scooped))
+      joints.Caudal.scale.z-=.106*scooped
+      joints.Flukes.scale.z-=.145*scooped
+      joints.Cascade.scale.z-=.312*scooped
+      joints.Tide_L.scale.z-=.157*scooped
+      joints.Tide_R.scale.z-=.157*scooped
+    }
     joints.Caudal.scale.z-=.221*narrow
     joints.Flukes.scale.z-=.072*narrow
     if(dress){
@@ -249,6 +262,8 @@ export async function createMaid(local){
       const ramp=state.stair||0
       joints.Caudal.scale.x-=.147*nap
       joints.Caudal.rotation.x+=.071*(1-chair)*(1-nap)+.199*ramp
+      const idle=Math.max(0,1-walk-chair-nap-air-(state.crouch||0)-(state.fold||0))
+      joints.Caudal.rotation.x+=idle*(.044+(state.pace?.turn?.rise||0)*.081)+.092*Math.abs(state.pace?.lag||0)
       joints.Caudal.scale.z-=.117*ramp+.082*air+.342*(state.crouch||0)+.059*scoot
       joints.Flukes.scale.z-=.258*scoot+.068*chair
       joints.Cascade.scale.y-=.208*scoot
@@ -266,8 +281,8 @@ export async function createMaid(local){
     face.position.y-=.044*unit
     face.position.divide(armSize)
     face.quaternion.copy(neck.quaternion)
-    const aim=state.eyes??0
-    const attentive=!nap&&!walk&&['stand','sofa','wave','wardrobe','balcony'].includes(action)
+    const aim=(state.eyes??0)+2.761*(state.pace?.lead||0)
+    const attentive=!nap&&!walk&&!state.sheets?.dir&&['stand','sofa','wave','wardrobe','balcony'].includes(action)
     const frame=emote(pet.faceState,attentive?glance(clock,state.cycle,aim,state.talk):aim)
     for(const {s,arm,fore,palm:handPose} of arms){
       const i=s<0?88:102,upper=n[i],lower=n[i+1]
@@ -300,16 +315,16 @@ export async function createMaid(local){
     for(const {s,thigh,shin,shoe} of legs){
       const i=s<0?163:178
       n[i].position.copy(thigh.position)
-      n[i].position.z+=.137*sit+.05*chair
+      n[i].position.z+=state.sheets ? .032*sit : .137*sit+.05*chair
       n[i].position.multiplyScalar(1/unit)
       n[i].quaternion.copy(thigh.quaternion)
       n[i].scale.setScalar(1.56/unit)
       n[i+1].position.y=-.257/1.56
       n[i+1].quaternion.copy(shin.quaternion)
-      n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(phase(clock,state.cycle,3.12))))
+      if(!state.sheets)n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(phase(clock,state.cycle,3.12))))
       n[i+3].quaternion.copy(shoe.quaternion)
     }
-    dress?.(office?Math.min(1,chair+air):0)
+    dress?.(office?Math.min(1,chair+air):0,state)
     detail?.(frame)
   }
   const deltaQ=new T.Quaternion(),turnPalm=[-1,1].map(s=>new T.Quaternion().setFromAxisAngle(v(0,0,1),Math.PI)
@@ -319,6 +334,10 @@ export async function createMaid(local){
   if(model){
     try{
       dress=await fitLocal(pet,scene,model)
+      pose('sleep',0,{nap:1,sit:0,sheets:{nap:1}})
+      pet.fitPillow()
+      pose('stand',0,{sit:1,seat:'dine'})
+      pet.fitSkirt()
       pose()
     }catch{
       // 绑定中途出错时舍弃已改过的骨架，重新解码一次内置造型。

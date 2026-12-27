@@ -1,6 +1,6 @@
 import { faces } from './loft-emotion.mjs'
 import { icon,faceIcon } from './loft-icons.mjs'
-import { activity } from './loft-layout.mjs'
+import { activity,garden,gate } from './loft-layout.mjs'
 import { conversation } from './loft-dialog.mjs'
 import { labels as activityLabels } from './loft-plan.mjs'
 import { createStage } from './loft-stage.mjs'
@@ -12,8 +12,8 @@ const views=['room','follow','portrait','top']
 const labels={...activityLabels,more:'更多',stand:'站立',walk:'走动'}
 const status={
   sofa:'坐在沙发上',drink:'在沙发上喝茶',cube:'在玩魔方',dine:'在吃饭',desk:'在敲键盘',play:'在屋里散步',
-  kitchen:'在做点心',balcony:'在窗边看风景',bedphone:'在床边看手机',sleep:'在被窝里睡觉',
-  wardrobe:'在照镜子',upstairs:'刚刚上楼',downstairs:'刚刚下楼',stand:'在等你'
+  kitchen:'在做点心',balcony:'在栈桥上看海',swing:'在花架下荡秋千',doorway:'回到客厅了',bedphone:'在床边看手机',sleep:'在被窝里睡觉',
+  wardrobe:'在照镜子',album:'在露台看画册',nook:'在阁楼窗边看书',reef:'在看小鱼',upstairs:'刚刚上楼',downstairs:'刚刚下楼',stand:'在等你'
 }
 
 const pref={
@@ -212,7 +212,8 @@ function controls(stage){
     get('voiceState').textContent=({preparing:'正在准备麦克风…',listening:'正在听',sending:'正在发送…',
       thinking:'大肥鱼正在想…',speaking:'大肥鱼在说话'})[msg.state]||''
   }
-  const primary=['play','sofa','drink','dine','sleep','more'],secondary=['cube','desk','kitchen','balcony','bedphone','wardrobe','wave']
+  const primary=['play','sofa','drink','dine','sleep','more']
+  const secondary=['cube','desk','kitchen','bedphone','wardrobe','nook','reef','balcony','album','swing','doorway','wave']
   const buttons=[]
   for(const [group,keys] of [[dock,primary],[extra,secondary]])for(const key of keys){
     const b=document.createElement('button'),i=document.createElement('span')
@@ -279,10 +280,11 @@ function controls(stage){
     const minute=Math.floor(Date.now()/60000)
     if(lighting==='clock'&&lastTime!==minute&&onNight()!==room.night)room.light(onNight())
     lastTime=minute
-    const message=[life.floor,life.phase,life.key,life.goal,!!state.drag].join('/')
+    const place=life.stairs?'木楼梯':life.floor===2?'二楼 · 卧室':life.z<garden.edge?'海边 · 栈桥':life.z<garden.seam?'海边 · 花园':life.z<gate.z-.06?'一楼 · 露台':'一楼 · 客厅'
+    const message=[place,life.phase,life.key,life.goal,!!state.drag].join('/')
     if(last!==message){
       last=message
-      get('place').textContent=life.stairs?'木楼梯':life.floor===1?'一楼 · 客厅':'二楼 · 卧室'
+      get('place').textContent=place
       get('status').textContent=state.drag?'松手把我放下':life.stairs?(life.motion.to===2?'正在上楼':'正在下楼'):
         life.motion?'准备'+(life.goal==='stand'?'走过去':labels[life.goal]):status[life.key]||'在小屋里'
       get('floor').title=life.floor===1?'上楼去卧室':'下楼去客厅'
@@ -394,7 +396,9 @@ export let stage,ui
 let last=0
 export function pause(){cancelAnimationFrame(animation);animation=0}
 async function start(){
-  stage=await createStage(canvas,{auto:pref.read('auto','true')!=='false',quality:pref.read('quality','fine')==='fine'})
+  stage=await createStage(canvas,{auto:pref.read('auto','true')!=='false',quality:pref.read('quality','fine')==='fine',
+    progress:text=>{get('load').textContent=text}})
+  if(stopped)return
   ui=controls(stage)
   const input=pointers(stage,ui)
   window.addEventListener('resize',stage.resize)

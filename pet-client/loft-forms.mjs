@@ -50,13 +50,24 @@ export function mesh(g, geo, material, x = 0, y = 0, z = 0) {
   g.add(o)
   return o
 }
+// 同批的花瓣、栏杆、键帽等反复使用相同尺寸。仅在这次同步搭建期间复用形状，
+// 每个部件有独立的顶点缓冲区，允许上色、改 UV、缩放。出栈后就释放样板。
+const patterns=new Map()
+function patterned(key,build){
+  if(!patterns.size)queueMicrotask(()=>patterns.clear())
+  if(!patterns.has(key))patterns.set(key,build())
+  const source=patterns.get(key)
+  const copy=new T.BufferGeometry().copy(source)
+  copy.type=source.type
+  return copy
+}
 export function ball(g,c,x,y,z,rx,ry=rx,rz=rx,n=16) {
-  const geo = new T.SphereGeometry(1, n, Math.max(6, Math.round(n*0.68)))
+  const geo = patterned('sphere'+n,()=>new T.SphereGeometry(1,n,Math.max(6,Math.round(n*.68))))
   geo.scale(rx,ry,rz)
   return mesh(g,geo,c,x,y,z)
 }
 export function block(g,c,x,y,z,w,h,d,r=0,detail=1) {
-  const geo = r>0 ? new T.RoundedBoxGeometry(w,h,d,detail,Math.min(w/2,h/2,d/2,r)) : new T.BoxGeometry(w,h,d)
+  const geo = r>0?patterned([w,h,d,r,detail].join('/'),()=>new T.RoundedBoxGeometry(w,h,d,detail,Math.min(w/2,h/2,d/2,r))):new T.BoxGeometry(w,h,d)
   return mesh(g,geo,c,x,y,z)
 }
 export function cyl(g,c,x,y,z,rt,h,rb=rt,n=20) {
@@ -156,6 +167,52 @@ export function canvasTexture(w,h,draw) {
   return tex
 }
 
+// 静态批合并只需要顶点数据。派生类型的 clone() 会先按默认参数重建圆角、
+// 车削面和圆管，再用原数据覆盖。直接复制缓冲区，避免二次生成数千件小物。
+function batchCopy(g){
+  if(g.index)return new T.BufferGeometry().copy(g)
+  const {position:p,normal:n,uv:t}=g.attributes
+  // 圆角盒占了绝大多数未索引的三角形。沿用引擎的 1e-4 合并精度、初次出现顺序
+  // 和位置/法线/UV 的全量比较。带颜色、蒙皮、形变或交错属性的网格走通用路径。
+  if(g.type!=='RoundedBoxGeometry'||Object.keys(g.attributes).length!==3||
+     Object.keys(g.morphAttributes).length||p?.itemSize!==3||n?.itemSize!==3||t?.itemSize!==2||
+     [p,n,t].some(a=>a.normalized||a.isInterleavedBufferAttribute||!(a.array instanceof Float32Array)))return T.mergeVertices(g)
+  const size=p.count,mask=2**Math.ceil(Math.log2(size*2))-1
+  const slots=new Int32Array(mask+1),keys=new Int32Array(size*8)
+  const index=new Uint32Array(size),first=new Uint32Array(size)
+  let used=0
+  for(let i=0;i<size;i++){
+    const k=i*8
+    for(let j=0;j<3;j++){
+      keys[k+j]=p.array[i*3+j]*10000+.5
+      keys[k+3+j]=n.array[i*3+j]*10000+.5
+    }
+    keys[k+6]=t.array[i*2]*10000+.5
+    keys[k+7]=t.array[i*2+1]*10000+.5
+    let code=0
+    for(let j=0;j<8;j++)code=Math.imul(code^keys[k+j],16777619)
+    let slot=(code^(code>>>16))&mask
+    while(slots[slot]){
+      const at=(slots[slot]-1)*8
+      let j=0
+      while(j<8&&keys[at+j]===keys[k+j])j++
+      if(j===8)break
+      slot=(slot+1)&mask
+    }
+    if(slots[slot])index[i]=index[slots[slot]-1]
+    else{slots[slot]=i+1;index[i]=used;first[used++]=i}
+  }
+  const out=new T.BufferGeometry()
+  const indices=used<65536?new Uint16Array(index):index
+  out.setIndex(new T.BufferAttribute(indices,1))
+  for(const [name,a] of Object.entries(g.attributes)){
+    const copy=new T.BufferAttribute(new Float32Array(used*a.itemSize),a.itemSize)
+    for(let i=0;i<used;i++)copy.copyAt(i,a,first[i])
+    out.setAttribute(name,copy)
+  }
+  return out
+}
+
 // 保留可动关节，合并其下的静态网格。同种材质共用顶点色，减少绘制提交。
 export function batch(root,{recursive=true}={}) {
   const buckets=new Map()
@@ -177,7 +234,7 @@ export function batch(root,{recursive=true}={}) {
     if(objects.length<2)continue
     const gs=[]
     for(const o of objects){
-      let geo=o.geometry.index?o.geometry.clone():T.mergeVertices(o.geometry)
+      const geo=batchCopy(o.geometry)
       geo.applyMatrix4(new T.Matrix4().multiplyMatrices(inv,o.matrixWorld))
       const c=o.material.color
       let colors=geo.attributes.color

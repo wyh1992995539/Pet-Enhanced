@@ -7,7 +7,7 @@ import { H,activity,known,stairs,puzzleSpot,reachSpot,keyboard,keystroke,movingK
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
 import { directPlan } from '../pet-client/loft-plan.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
-import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime,runnerLift } from '../pet-client/loft-stride.mjs'
+import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime,runnerLift,treadAt } from '../pet-client/loft-stride.mjs'
 import { commandIn,speechBeats,speechAt } from '../pet-client/loft-dialog.mjs'
 import { eyelids } from '../pet-client/loft-face.mjs'
 import {follow,glance,hinges,stairLift} from '../pet-client/loft-flow.mjs'
@@ -226,7 +226,9 @@ test('实时时序下先离座、绕路、沿楼梯逐阶升高、上床、盖�
   for(const goal of ['sleep','sofa','bedphone','desk','cube','kitchen','wardrobe','balcony']){
     const phases=new Set(),before=l.floor
     assert.ok(l.issue(goal))
-    for(let n=0;n<1100&&l.motion;n++){
+    // 照镜子后去看海要多走十米露台和栈桥，其余动作保留原时间预算。
+    const budget=goal==='balcony'?Math.ceil(41*33):1100
+    for(let n=0;n<budget&&l.motion;n++){
       phases.add(l.phase)
       const [x,z]=l.pos,y=l.y
       l.tick(1/33)
@@ -316,18 +318,57 @@ test('步幅与脚底定位相符，两侧支撑相的前后漂移及离地误�
     assert.ok(Math.abs(b+pose.ankle)<.001)
   }
 })
-test('上楼先抬脚再前送，顶端地毯与平台过渡平滑',()=>{
-  for(let i=0;i<stairs.count;i++){
-    const s=i%2?-1:1
-    function ankle(t){
-      const p=(i+t)*Math.PI,hip=balance(p,1),f=foot(p,s,hip,1,true)
-      return {z:(-.257*Math.sin(f.thigh)-.22*Math.sin(f.thigh+f.knee))*PET_SCALE,
-        y:(hip.y+.004-.257*Math.cos(f.thigh)-.22*Math.cos(f.thigh+f.knee)-.106)*PET_SCALE}
+test('上下楼先抬脚越过踏面前缘再落脚，每级都有支撑，双脚着地时不能随髋部漂移',()=>{
+  function checkFlight(up,samples=7600){
+    const dir=up?-1:1,from=landing[up?1:2],to=landing[up?2:1]
+    const marks=new Set(),holds=[0,0],slips=[0,0]
+    let margin=Infinity,gap=-Infinity,maxKnee=0,penetrated=0,unweighted=0
+    const last=[null,null]
+    // 足弓、前掌、鞋头、后跟在同一双鞋局部坐标下的下缘。正的 roll 让脚尖向下。
+    const profile=[[-.042,-.042],[-.023,-.046],[0,-.0468],[.045,-.0478],[.059,-.0481],[.073,-.046],[.079,-.042],[.085,-.03]]
+    for(let i=0;i<=samples;i++){
+      const m=stairPose(i*flightTime/samples,from,to,up)
+      const hip=balance(m.step,1,up,m.z)
+      let closest=Infinity
+      for(const s of [-1,1]){
+        const f=foot(m.step,s,hip,1,up)
+        const a=f.thigh,b=f.thigh+f.knee,roll=b+f.ankle
+        const z=m.z+dir*PET_SCALE*(hip.z-.257*Math.sin(a)-.22*Math.sin(b))
+        const y=m.y+runnerLift(m.z,m.y,1)+PET_SCALE*(hip.y+.004-.257*Math.cos(a)-.22*Math.cos(b))
+        let low=Infinity,at
+        for(const [x,h] of profile){
+          const zz=z+dir*(x*Math.cos(roll)+h*Math.sin(roll))
+          const dy=y+h*Math.cos(roll)-x*Math.sin(roll)-treadAt(zz)
+          if(dy<low){low=dy;at=zz}
+        }
+        maxKnee=Math.max(f.knee,maxKnee)
+        const k=s===1?1:0
+        if(low<.003){
+          const step=Math.round(treadAt(at)*stairs.count/H)
+          marks.add(step);holds[k]++
+          const contact=z+dir*(.0713*Math.cos(roll)-.0461*Math.sin(roll))
+          const prev=last[k]
+          if(prev&&prev.step===step&&prev.i===i-1&&Math.abs(roll)<.035)slips[k]=Math.max(slips[k],Math.abs(prev.contact-contact))
+          last[k]={step,contact,i}
+        }
+        closest=Math.min(low,closest)
+      }
+      if(closest<-.001)penetrated++
+      if(closest>.004)unweighted++
+      margin=Math.min(margin,closest);gap=Math.max(gap,closest)
     }
-    const before=ankle(.215),cross=ankle(.55)
-    assert.ok(before.y>.044&&before.z>=0&&before.z<.004)
-    assert.ok(cross.y>.071&&cross.z>.059)
+    return {up,n:marks.size,margin,gap,holds,maxKnee,penetrated,unweighted,slips}
   }
+  for(const up of [true,false]){
+    const r=checkFlight(up)
+    assert.equal(r.n,stairs.count+1)
+    assert.ok(r.margin>=-.001&&r.gap<.002,JSON.stringify(r))
+    assert.equal(r.penetrated,0);assert.equal(r.unweighted,0)
+    assert.ok(r.maxKnee<2.77&&r.holds.every(n=>n>3000))
+    assert.ok(r.slips.every(m=>m<.002))
+  }
+})
+test('顶端地毯与平台过渡平滑',()=>{
   assert.equal(runnerLift(stairs.end,H,1),.0115)
   assert.equal(runnerLift(stairs.end-.5,H,1),0)
   assert.equal(runnerLift(stairs.start,0,1),0)

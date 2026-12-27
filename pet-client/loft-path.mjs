@@ -1,31 +1,42 @@
-import { halfX,halfZ,sofa,dining,chairs,cafe,desk,bed,island,stairs } from './loft-layout.mjs'
+import { halfX,halfZ,sofa,dining,chairs,cafe,desk,bed,bedStep,seatWindow,aquarium,island,landing,gate,garden,pier,swing,outsideSeats,grove,borders,localXZ } from './loft-layout.mjs'
 
 // 碰撞按脚下实际占地计算。掐去矩形的直角，允许沿着椅背及桌角绕行。
 const box=(x,z,w,d,angle=0)=>({x,z,w,d,angle})
 const floors=[null,[
   box(-4.86,.535,1.49,4.985),box(-3.10,-3.43,5.20,.852),island,box(-2.12,-2.084,.491,.467),
-  sofa,{...cafe,round:true},dining,...chairs.map(c=>({...c,w:.63,d:.606})),
-  desk,box(4.23,-1.275,.854,.769),box(3.99,-3.14,.674,.65)
+  // 后靠垫高于下巴，发梢和侧鳍也要从靠背外侧绕过去。
+  sofa,box(...localXZ(sofa,0,-.523),2.693,.352,sofa.angle),
+  {...cafe,round:true},dining,...chairs.map(c=>({...c,w:.63,d:.606})),
+  desk,box(4.23,-1.275,.854,.769),box(3.99,-3.14,.674,.65),
+  swing,outsideSeats,grove,...borders,
+  // 院门以外的空白区域同样是实心障碍。连续线段检测能拦住从斜后方穿墙的捷径。
+  ...[-1,1].flatMap(s=>[
+    box(gate.x+s*(gate.w/2+4.825),gate.z-.086,10,gate.depth+.296),
+    box(s*(halfX+3),(.5*(halfZ+garden.seam)),6,halfZ-garden.seam),
+    box(pier.x+s*(pier.half+5),garden.edge-3,10,6),
+  ])
 ],[
-  box(-4.88,.991,1.802,4.956),bed,
+  box(-4.88,.991,1.802,4.956),bed,bedStep,
+  seatWindow,box(-2.777,3.642,1.676,.418),box(2.193,3.208,.427,.431),
   box(.54,-2.955,5.03,.882),box(-3.476,-3.22,1.89,.77),
   box(-3.476,-2.551,.636,.601),box(4.25,-2.983,2.331,.988),
-  box(5.192,.231,.678,1.242),{...box(2.68,.617,1.053,.986),round:true}
+  box(3.363,-2.259,.582,.747),box(5.109,-2.259,.591,.747),
+  box(5.192,.231,.678,1.242),aquarium,{...box(2.68,.617,1.053,.986),round:true}
 ]]
-// 两层仅通过这两个平台相连。普通地面点击不会落到楼梯洞里。
-export const landing=[null,[stairs.x,3.426],[stairs.x,-1.919]]
+export {landing}
 const pad=.312,step=.137
 const obstacles=floors.map(items=>items?.map(b=>({
   x:b.x,z:b.z,w:b.w/2,d:b.d/2,c:Math.cos(b.angle||0),s:Math.sin(b.angle||0),ellipse:b.round
 })))
-const inside=(x,z)=>Number.isFinite(x+z)&&Math.abs(x)<=halfX-pad&&Math.abs(z)<=halfZ-pad
+const inside=(floor,x,z)=>Number.isFinite(x+z)&&Math.abs(x)<=(floor===1?garden.half:halfX)-pad&&
+  z<=halfZ-pad&&z>=(floor===1?pier.end:-halfZ)+pad
 const gap=(x,z,w,d)=>Math.max(0,Math.abs(x)-w)**2+Math.max(0,Math.abs(z)-d)**2
 export const distance=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1])
 
 // 连续检查整段脚下轨迹。圆角矩形的最小间距出现在端点、顶点，或两者直接相交处。
 // 不能只沿线取样，否则急转弯处临时换指令可能从家具内部重新起步。
 function clear(floor,ax,az,bx=ax,bz=az){
-  if(!obstacles[floor]||!inside(ax,az)||!inside(bx,bz))return false
+  if(!obstacles[floor]||!inside(floor,ax,az)||!inside(floor,bx,bz))return false
   for(const b of obstacles[floor]){
     const {w,d,c,s}=b
     const x=(ax-b.x)*c-(az-b.z)*s,z=(ax-b.x)*s+(az-b.z)*c
@@ -54,12 +65,18 @@ export function direct(floor,a,b){
   return clear(floor,a[0],a[1],b[0],b[1])
 }
 
-// 首次交互时建立稀疏拓扑。格点用于找通路，渲染只跟随可直达的拐点。
+// 格点用于找通路，渲染只跟随可直达的拐点。两层和庭院的地形在一局内不变。
 const cache=new Map()
+export function preparePaths(){
+  network(1)
+  network(2)
+}
 function network(floor) {
   if(cache.has(floor))return cache.get(floor)
   const nodes=[],lookup=new Map()
-  for(let j=-25;j<=25;j++)for(let i=-39;i<=39;i++){
+  const start=floor===1?Math.ceil((pier.end+pad)/step):-25
+  const width=floor===1?Math.floor((garden.half-pad)/step):39
+  for(let j=start;j<=25;j++)for(let i=-width;i<=width;i++){
     const p=[i*step,j*step]
     if(!clear(floor,...p))continue
     const key=j*100+i,links=[],index=nodes.length

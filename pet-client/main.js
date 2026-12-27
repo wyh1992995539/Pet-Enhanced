@@ -3093,12 +3093,20 @@ const fromClassicHouse = e => houseAlive() && !loft?.owns(houseWin) && e.sender 
 ipcMain.on('pet:house:ready', e => { if (fromClassicHouse(e)) { houseReady = true; pushHouseAssets() } })
 ipcMain.on('pet:house:exit', e => { if (fromClassicHouse(e)) showPetFromHouse(screen.getCursorScreenPoint()) })
 ipcMain.on('pet:house:say', (e, text) => { if (fromClassicHouse(e)) apiPost('/house/state', { say: String(text || '').slice(0, 200) }) })
-/** 等小屋渲染端就绪再发命令（开窗到 ready 有 1~2 秒；超时 8 秒放弃，不挂死调用方）。 */
-async function houseCommandWhenReady(cmd, { timeoutMs = 8000 } = {}) {
-  const t0 = Date.now()
-  while (!houseReady && houseAlive() && Date.now() - t0 < timeoutMs) await new Promise((r) => setTimeout(r, 300))
-  if (houseReady && houseAlive()) houseCommand(cmd)
-  return houseReady && houseAlive()
+/** 三维小屋首次编译材质可能超过 8 秒。只等待本次打开的窗口，关掉、切回原版或重开都取消旧指令。 */
+async function houseCommandWhenReady(cmd, { timeoutMs = loft?.owns(houseWin) ? 24000 : 8000 } = {}) {
+  const target = houseWin
+  const deadline = Date.now() + timeoutMs
+  while (target === houseWin && houseAlive()) {
+    if (houseReady) {
+      houseCommand(cmd)
+      return true
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await new Promise((resolve) => setTimeout(resolve, Math.min(120, remaining)))
+  }
+  return false
 }
 
 

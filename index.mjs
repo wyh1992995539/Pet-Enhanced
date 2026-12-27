@@ -44,7 +44,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.26',
+  version: '1.1.0-enhanced.27',
   api: 1,
   description: '支持随 DSH 启停、文字聊天和语音对讲。在三维小屋点「写字」，大肥鱼用随身气泡回答。可连续安排多个动作，沿用桌宠的人格和记忆。',
 

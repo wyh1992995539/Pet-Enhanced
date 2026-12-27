@@ -109,9 +109,50 @@ const contact=['smile','wink','shy','stars','puff','love']
 const muscles=new Set(['yaw','quiver','ear','tuft'])
 for(const [,params] of Object.values(repertoire))for(const k of Object.keys(params))muscles.add(k)
 const rates={ear:9.1,tuft:7.6,warm:6.3,puff:9,roll:8,pitch:9,yaw:10,look:13,close:24,wink:36,quiver:36,wet:6}
+
+// 身体时间轴上的短表演。进入睡眠、刚醒和低头拿手机走的是三条不同的曲线。
+// 只在没有用户表情、说话口型和交互反馈时接手。
+function settling(b){
+  const {t,dir}=b
+  if(b.device>.03)return null
+  if(b.sleeping&&t>3.004){
+    if(dir>0){
+      // 扶好被角，吸气仰头，打完呵欠后有个小小的回落。
+      const u=b.shared?(t-3.863)/.786:(t-3.041)/1.583
+      const yawning=span(u,.227,.518,.683,.939)
+      const end=span(u,.706,.946,1.096,1.22)
+      const droop=span(u,.021,.314,.842,1.143)
+      return ['sleepy',t,1,{
+        close:.424*droop+.576*yawning+.198*end,
+        open:.323*yawning,round:.851*yawning,slant:-.285*droop,
+        grin:.34*end,warm:.337*droop,look:-.229*end,
+        pitch:.093*droop-.248*yawning+.088*end,roll:-.071*droop+.096*end,
+        ear:-.123*droop+.06*end,tuft:.112*droop-.156*end
+      }]
+    }
+    const u=4.72-t
+    const blink=span(u,.192,.295,.363,.554),nod=span(u,.076,.386,.417,.68)
+    const soft=1-ease((u-.284)/.568),bright=span(u,.474,.849,1.147,1.706)
+    return [u<.596?'sleepy':'smile',u,1,{
+      close:.24*soft+.744*blink,grin:.589*bright,slant:-.143*soft,
+      lift:.351*bright,shine:.322*bright,warm:.184*soft+.177*bright,
+      look:.683*bright,roll:.091*nod-.116*bright,pitch:.123*nod-.052*bright,
+      ear:-.068*nod+.08*bright,tuft:-.076*soft+.116*bright
+    }]
+  }
+  if(t>2.79||b.shared)return null
+  const jump=span(t,.263,.518,.694,.882)
+  const effort=span(t,1.057,1.362,1.518,1.922)
+  const peek=span(t,1.783,2.09,2.335,2.785)
+  return ['curious',t,1,{pitch:.071*effort-.065*jump,open:.52*jump,round:.621*jump,
+    lift:.748*jump,ear:.142*jump-.126*effort,tuft:.153*jump-.136*effort,
+    close:.538*effort,puff:.435*effort,grin:.462*peek,look:-.349*dir*peek,
+    yaw:-.165*dir*peek,warm:.314*effort+.164*peek}]
+}
+
 export function createEmotions(){
   let choice=null,hint=null,time=0,taps=0,watch='',at=0,task='',since=0
-  let current=''
+  let current='',cueTime=0,strength=0
   const face=Object.fromEntries(Array.from(muscles,k=>[k,0]))
   function play(key){
     if(!ids.includes(key))return false
@@ -127,7 +168,7 @@ export function createEmotions(){
     if(kind!==watch){watch=kind;at=time}
   }
   function reset(){
-    watch='';choice=hint=null;current=''
+    watch='';choice=hint=null;current='';cueTime=strength=0
   }
   function select(action,state,phrase,left){
     if(state.nap>.32||action==='sleep'){reset();return ['auto',0,0]}
@@ -145,6 +186,23 @@ export function createEmotions(){
     if(watch==='wait')return ['think',time-at,.78]
     if(watch==='hear')return ['curious',time-at,.59]
     if(state.greet||action==='wave')return ['smile',state.waveTime??time-since,.98]
+    if(state.sheets?.dir){
+      const part=settling(state.sheets)
+      if(part)return part
+    }
+    if(state.climbing){
+      const t=state.flight||0,up=state.ascending
+      const glint=span(t,.328,.443,.524,.639)
+      const finish=span(t,.683,.799,.866,.982)
+      const effort=span(t,.083,.177,.256,.338)
+      const look=up?1:-1
+      return [glint||finish?'smile':'curious',t,1,{
+        grin:.547*glint+.491*finish,lift:.322*glint+.241*finish,puff:up?.227*effort:0,
+        round:.396*effort,open:.21*effort+.128*glint,
+        ear:.086*glint+.077*finish-.071*effort,tuft:.067*effort-.072*glint,
+        warm:.196*effort+.27*glint,look:look*(.489*glint+.233*finish)
+      }]
+    }
     const age=time-since
     if(action==='cube'||action==='desk'){
       const u=age%10.4
@@ -152,6 +210,21 @@ export function createEmotions(){
       return ['think',u,.42*span(u,.43,1.08,6.7,7.7)]
     }
     if(action==='wardrobe')return ['shy',age,.65*span(age,.25,.54,2.76,3.56)]
+    if(action==='reef'){
+      const u=age%15.3
+      if(u>9)return ['smile',u-9,.72*span(u,9,9.8,11.91,14.22)]
+      if(u>5.24)return ['wonder',u-5.24,.58*span(u,5.24,5.65,6.41,7.26)]
+      return ['curious',u,.8*span(u,.37,1.17,3.82,5.17)]
+    }
+    if(action==='album'||action==='nook'){
+      const u=age%13.6
+      if(u>6.8)return ['smile',u-6.8,.8*span(u,6.8,7.3,9.36,11.33)]
+      return ['curious',u,.52*span(u,.36,1.2,3.38,5)]
+    }
+    if(action==='swing'){
+      const u=age%11.188
+      return u>6?['laugh',u-6,.74*span(u,6,6.68,7.85,8.76)]:['smile',u,.66*span(u,.17,.56,4.73,6)]
+    }
     if(action==='kitchen'||action==='balcony')return ['smile',age,.57]
     if(action==='sofa'||action==='stand'||action==='bedphone'){
       const u=age%27
@@ -166,9 +239,9 @@ export function createEmotions(){
     if(covered&&choice&&choice.key!=='auto'){choice.from+=dt;choice.until+=dt}
     if(choice&&time>=choice.until)choice=null
     if(action!==task){task=action;since=time}
-    const [key,t,weight]=select(action,state,phrase,left)
-    current=key
-    const target=weight>0?performance(key,Math.max(0,t)):{}
+    const [key,t,weight,part]=select(action,state,phrase,left)
+    current=key;cueTime=t;strength=weight
+    const target=part??(weight>0?performance(key,Math.max(0,t)):{})
     for(const k of muscles){
       const to=(target[k]||0)*weight
       const rate=to===0&&k!=='wink'?Math.min(rates[k]||10,10):rates[k]||14
@@ -177,5 +250,7 @@ export function createEmotions(){
     }
     return face
   }
-  return {play,touch,listen,reset,frame,get manual(){return choice?.key??'auto'},get active(){return current||'auto'}}
+  return {play,touch,listen,reset,frame,get manual(){return choice?.key??'auto'},get active(){return current||'auto'},
+    get responding(){return !!(choice&&choice.key!=='auto'||hint&&time<hint.until||watch==='hear'||watch==='wait')},
+    get at(){return cueTime},get weight(){return strength}}
 }
