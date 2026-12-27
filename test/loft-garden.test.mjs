@@ -652,6 +652,22 @@ test('贴近床角、餐桌和花箱的低视角能看到人物。全景手动�
     }
   }
 })
+test('窄窗口压低近景后，窗榻和水族箱两侧的镜头都越过床尾被沿',()=>{
+  const rig=createCamera()
+  for(const [k,i] of [['reef',7],['nook',1]])for(const aspect of [.84,1,1.2,1.33]){
+    const l=lifeAt(k)
+    rig.camera.aspect=aspect;rig.camera.updateProjectionMatrix()
+    for(const delta of [-.13,0,.13]){
+      rig.reset('portrait',true)
+      rig.rotate((i+delta)*Math.PI*400/24,-158);rig.scale(258)
+      rig.frame(l,.03)
+      const lens=rig.camera.position
+      assert.ok(lens.y>H+1.07,k+' 低机位靠近床尾 '+aspect+' '+lens.y)
+      const head=v(l.x,l.y+.742,l.z).project(rig.camera)
+      assert.ok(Math.abs(head.x)<.35&&Math.abs(head.y)<.49)
+    }
+  }
+})
 test('楼梯、推拉门和床边跟拍在不同帧率连续，不因遮挡突然翻转',()=>{
   for(const mode of ['follow','portrait'])for(const hz of [30,60]){
     const l=lifeAt('drink'),rig=createCamera(),dt=1/hz,q=rig.camera.quaternion
