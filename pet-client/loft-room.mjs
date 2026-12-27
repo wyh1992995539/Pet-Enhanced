@@ -15,7 +15,7 @@ export function createRoom(scene,renderer) {
   const sheen=woodReflection(living)
   const {couch,table}=makeLounge(living,f)
   const puzzle=table.getObjectByName('魔方'),under=table.getObjectByName('魔方投影')
-  const {kitchenSet,dine,work,tick,light:lamps}=makeLiving(living,f,levels[0].walls[3],levels[0].walls[0])
+  const {kitchenSet,dine,work,tick,adjustSeats,light:lamps}=makeLiving(living,f,levels[0].walls[3],levels[0].walls[0])
   const plates=setTable(living)
   const hits=new Map([['sofa',couch],['cube',table],['stairs',stair],['kitchen',kitchenSet],['dine',dine],['desk',work]])
   const bedroom=makeBedroom(upper,f,levels[1].walls[0])
@@ -72,7 +72,7 @@ export function createRoom(scene,renderer) {
     bedroom.silver.dispose();sheen.dispose()
     release(scene)
   }
-  return {levels,light,shadow,frame,hits,puzzle,plates,tick,dispose,lift:bedroom.lift,get night(){return night},get floor(){return level}}
+  return {levels,light,adjustSeats,shadow,frame,hits,puzzle,plates,tick,dispose,lift:bedroom.lift,get night(){return night},get floor(){return level}}
 }
 
 function woodReflection(parent){

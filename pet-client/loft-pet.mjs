@@ -5,7 +5,8 @@ import { outfit } from './loft-outfit.mjs'
 import { puzzle } from './loft-lounge.mjs'
 import { tableware } from './loft-tableware.mjs'
 
-import { balance,foot } from './loft-stride.mjs'
+import { desk,known,keyboard,keystroke } from './loft-layout.mjs'
+import { PET_SCALE,balance,foot } from './loft-stride.mjs'
 export { PET_SCALE } from './loft-stride.mjs'
 export const seatOffset=.578
 export const seated=new Set(['sofa','drink','dine','desk','cube','bedphone','sofaDrink','sofaCube'])
@@ -58,6 +59,17 @@ function onTable(item,at,rotation,pelvis,chest,carry,tilt,lift){
   const q=upper.clone().multiply(hip)
   item.position.lerp(local,1-carry).add(v(0,lift,0).applyQuaternion(q))
   item.quaternion.slerp(q.multiply(rotation),1-tilt)
+}
+
+// 从键帽反推手腕在胸前的目标点。把每次呼吸、侧摆造成的偏移一并扣除。
+function atKeyboard(t,side,cycle,state,pelvis,chest){
+  const k=state.typing?.[side<0?0:1]??keystroke(t,side,cycle)
+  const {spot,base}=known.desk
+  // 手臂伸长时手套也随骨架放大，两排键对应的掌心半径不同。
+  const pad=.03298+.00021*side-.00381*((k.z-keyboard.z)/keyboard.dz-2)
+  const hit=v(spot[1]-desk.z-k.x,keyboard.top-base+pad+k.lift-k.depth,desk.x-spot[0]-k.z)
+  return hit.multiplyScalar(1/PET_SCALE).sub(pelvis.position).applyQuaternion(pelvis.quaternion.clone().invert())
+    .sub(chest.position).applyQuaternion(chest.quaternion.clone().invert())
 }
 
 // 模型本地单位以脚底为零。根负责场景位置与朝向，骨骼在本地负责姿态。
@@ -263,7 +275,7 @@ export function createPet(rigOnly=false) {
       const lap=v(.216*s,.026+.006*breath,.338)
       if(rest&&!pick)reach(limb,lap,rest)
       if(pick) {
-        const point=type ? v(.211*s+.063*Math.sin(beat(3.6,t)+s),.406+.028*Math.sin(beat(17,t)+2*s),.795+.04*Math.sin(beat(8,t)+s))
+        const point=type ? atKeyboard(t,s,duration,state,pelvis,chest)
           : cube ? props.cube.position.clone().add(v(s*(.19+.015*Math.sin(change*Math.PI)*carry),
             (s*.062-.023*wave)*carry,(gripTurn-.5)*s*.057*carry).applyQuaternion(props.cube.quaternion))
           : phone ? props.phone.position.clone().add(v(s*.122,-.042+s*.041*Math.sin(beat(6,t)),-.021))
@@ -275,6 +287,10 @@ export function createPet(rigOnly=false) {
           const move=lap.lerp(point,pick)
           move.y+=.227*Math.sin(pick*Math.PI)
           reach(limb,move,1)
+        }else if(type){
+          const move=lap.lerp(point,hold)
+          move.y+=.316*Math.sin(hold*Math.PI)
+          reach(limb,move,rest)
         }else if(rest&&!cube&&!tea)reach(limb,lap.lerp(point,hold),rest)
         else reach(limb,point,pick)
       }

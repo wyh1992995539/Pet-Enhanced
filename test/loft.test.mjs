@@ -3,7 +3,7 @@ import test from 'node:test'
 import {createHash} from 'node:crypto'
 import {gunzipSync} from 'node:zlib'
 import { readdirSync,readFileSync } from 'node:fs'
-import { H,activity,known,stairs,puzzleSpot,reachSpot } from '../pet-client/loft-layout.mjs'
+import { H,activity,known,stairs,puzzleSpot,reachSpot,keyboard,keystroke,movingKeys } from '../pet-client/loft-layout.mjs'
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
 import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime,runnerLift } from '../pet-client/loft-stride.mjs'
@@ -455,4 +455,71 @@ test('连续活动可由拖动或关闭自主活动打断，不恢复旧计划',
   l.setAuto(false);finish(l)
   assert.deepEqual(l.agenda,[])
   const previous=l.key;l.tick(120);assert.equal(l.key,previous)
+})
+
+test('座椅在起跳前滑出，扶手避让，改道后两件家具都复位',()=>{
+  const l=new Life({initial:'sofa',auto:false,hour:()=>14,random:()=>.36})
+  const peaks={dine:0,desk:0},directions=new Set()
+  let angle=0
+  function run(key,reroute){
+    l.issue(key)
+    let prev=l.options(),queued=false
+    for(let i=0;l.motion&&i<1800;i++){
+      l.tick(1/60)
+      const curr=l.options()
+      assert.ok(Math.abs(curr.slide-prev.slide)<.026)
+      assert.ok(Math.abs(curr.armLift-prev.armLift)<.20)
+      if(curr.slide>0){
+        assert.ok(curr.seat==='desk'||curr.seat==='dine')
+        assert.ok(l.phase==='enter'||l.phase==='leave')
+        directions.add(curr.seat+'-'+l.phase)
+        peaks[curr.seat]=Math.max(peaks[curr.seat],curr.slide)
+      }
+      if(curr.armLift>0)assert.equal(curr.seat,'desk')
+      if(curr.seat==='kitchen')assert.equal(curr.fold,0)
+      if(reroute&&!queued&&curr.seat==='desk'&&curr.armLift>1){
+        queued=true
+        l.issue(reroute)
+      }
+      angle=Math.max(angle,curr.armLift)
+      prev=curr
+    }
+    assert.equal(l.key,reroute||key)
+    assert.equal(l.motion,null)
+    assert.equal(l.options().slide,0)
+    assert.equal(l.options().armLift,0)
+  }
+  run('dine');run('desk','kitchen')
+  assert.equal(directions.size,4)
+  assert.deepEqual(peaks,{dine:.204,desk:.204})
+  assert.equal(angle,1.496)
+})
+
+test('交替敲击两排键帽，跨周期保持位移与按下深度连续',()=>{
+  const seen=new Set()
+  for(let i=0;i<3300;i++){
+    const t=i/1000,keys=[keystroke(t,-1),keystroke(t,1)]
+    assert.notEqual(keys[0].id,keys[1].id)
+    assert.ok(Math.min(...keys.map(k=>k.depth))===0)
+    for(const [j,k] of keys.entries()){
+      const s=j*2-1
+      assert.ok(k.depth>=0&&k.depth<=.0034&&k.lift>=0&&k.lift<=.028)
+      if(k.depth>0){
+        seen.add(k.id)
+        assert.equal(k.lift,0)
+        assert.equal(k.x,keyboard.x+(k.id%13)*keyboard.dx)
+        assert.equal(k.z,keyboard.z+Math.floor(k.id/13)*keyboard.dz)
+      }
+      for(const prop of ['x','z','lift','depth']){
+        assert.ok(Math.abs(k[prop]-keystroke(t+3.3,s)[prop])<1e-10)
+        assert.ok(Math.abs(k[prop]-keystroke(t+.001,s)[prop])<.001)
+      }
+    }
+  }
+  assert.deepEqual(seen,movingKeys)
+  const l=new Life({initial:'desk',auto:false})
+  l.tick(.96)
+  assert.ok(l.options().typing[0].depth>.003)
+  l.issue('sofa');finish(l)
+  assert.equal(l.options().typing,null)
 })

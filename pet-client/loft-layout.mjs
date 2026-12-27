@@ -47,3 +47,26 @@ export const destinations=['sofa','drink','dine','sleep','desk','play','balcony'
 export function stairHeight(z) {
   return H*Math.max(0, Math.min(1,(stairs.start-z)/(stairs.start-stairs.end)))
 }
+
+// 键帽、落手点和按键时钟共用一份键盘尺寸。两手交错，打完一小段后停顿。
+export const keyboard={x:-.296,z:.192,dx:.049,dz:.047,y:.862,top:.8675}
+const strokes=[
+  [[.16,8,2],[.57,9,2],[.96,8,3],[1.33,7,2],[1.81,8,2],[2.16,9,3],[2.58,8,2]],
+  [[.34,4,2],[.746,3,2],[1.13,4,3],[1.56,5,2],[1.989,4,2],[2.372,3,3]]
+]
+export const movingKeys=new Set(strokes.flat().map(([,i,j])=>13*j+i))
+export function keystroke(time,side,cycle=0){
+  const period=3.3,bar=cycle>0?cycle:period,t=((time%bar+bar)%bar)*period/bar
+  const track=strokes[side<0?0:1]
+  let i=track.findIndex(([at])=>at>t)
+  if(i<0)i=0
+  const a=track[(i+track.length-1)%track.length],b=track[i]
+  const before=t-a[0]+(a[0]>t?period:0),after=b[0]-t+(b[0]<=t?period:0)
+  const ease=x=>x<=0?0:x>=1?1:x*x*(3-2*x)
+  const gap=Math.min(before,after),f=ease((before-.098)/(before+after-.196))
+  const col=a[1]+(b[1]-a[1])*f,row=a[2]+(b[2]-a[2])*f
+  const key=before<after?a:b
+  const lift=gap<=.036?0:.019*ease((gap-.036)/.072)+.008*Math.sin(f*Math.PI)**2
+  const depth=.0034*(1-ease(gap/.036))
+  return {id:key[2]*13+key[1],lift,depth,x:keyboard.x+keyboard.dx*col,z:keyboard.z+keyboard.dz*row}
+}

@@ -194,6 +194,7 @@ export async function createStage(canvas,initial={}){
     const floorY=(life.floor-1)*H
     const seat=sit||nap||pose==='kitchen'
     room.shadow(x,life.stairs?y+.026:seat?y+(pose==='kitchen'?.003:.221):floorY+.034,z,action)
+    room.adjustSeats(extra)
     room.lift(drag?0:nap,drag?0:life.motion?.unfold)
     room.frame(camera,life.floor,life.stairs,state.quality)
     state.mark=Math.max(0,state.mark-dt)

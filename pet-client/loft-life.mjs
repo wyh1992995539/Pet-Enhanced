@@ -1,4 +1,4 @@
-import { H,stairs,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
+import { H,stairs,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
 import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
 
@@ -167,7 +167,7 @@ export class Life {
     m.air=across>=1?0:Math.sin(across*Math.PI)
     m.anticipation=.32*Math.sin(Math.PI*clamp((p-.237)/.103))**2+
       .59*Math.sin(Math.PI*clamp((p-.572)/.151))**2
-    this.y=a.base*(1-across)+m.air*(p<.46?.143:.196)
+    this.y=a.base*(1-across)+m.air*(p<.46?.27:.32)
     m.carry=smooth((p-.472)/.157)
     m.grasp=smooth((p-.283)/.181)
     if(t<1)return
@@ -231,10 +231,17 @@ export class Life {
     m.air=Math.sin(jump*Math.PI)
     m.unfold=smooth((shift-.341)*2.275)*(1-tuck)
     const perch=(u,i)=>mix(a.anchor[i],sleep?activity('bedphone').spot[i]:a.spot[i],u)
-    this.x=mix(perch(jump,0),a.spot[0],travel)+m.rock*.044
-    this.z=mix(perch(jump,1),a.spot[1],travel)
+    // 滑出座椅并翻起扶手，腾出横向落脚空间。离座时沿原路径倒放。
+    const swivel=a.key==='desk',dining=a.key==='dine'
+    m.slide=(swivel||dining)?.204*smooth(leap/.392)*smooth((1-leap)/.232):0
+    m.armLift=swivel?1.496*smooth(leap/.34)*smooth((1-leap)/.17):0
+    m.fold=swivel||dining||a.stand?0:smooth(leap/.169)*(1-lift)*(1-tuck)
+    const cross=swivel||dining?smooth((jump-.184)/.723):jump
+    this.x=mix(perch(cross,0),a.spot[0],travel)+m.rock*.044+(swivel?.112*m.air-m.slide*cross:0)
+    this.z=mix(perch(cross,1),a.spot[1],travel)+(dining?.146*m.air-m.slide*cross:0)
     const perchHeight=sleep?activity('bedphone').base:a.base
-    this.y=base+jump*mix(perchHeight,a.base,tuck)+.137*lift+push*.058+m.air*(sleep?.389:.336)
+    const height=swivel?.644:dining?.532:sleep||a.key==='bedphone'?.478:a.stand?.336:.381
+    this.y=base+jump*mix(perchHeight,a.base,tuck)+.137*lift+push*.058+m.air*height
     this.yaw=angle(m.initialYaw,a.yaw,smooth(t*(sleep?7.2:2.97)))+.116*m.rock
     this.walk=0;this.sit=a.stand?0:smooth((jump-.296)/.699)*(1-tuck)
     this.nap=tuck
@@ -328,7 +335,11 @@ export class Life {
       meal={bowl:local(mealSpot.bowl),sticks:local(mealSpot.sticks),rotation:mealSpot.rotation,
         carry:m.carry,grasp:m.grasp,taste:m.taste}
     }
-    return {step:this.stride,walk:this.walk,nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,tea,meal,
+    // 进出座椅时动作名会经过 stand 和 walk，座位类型保持到过渡结束。
+    const typing=this.pose==='desk'?[keystroke(this.age,-1),keystroke(this.age,1)]:null
+    return {seat:m?.item?.key??this.key,slide:m?.slide??0,armLift:m?.armLift??0,
+      fold:m?.kind==='collect'?1:(m?.fold??0),typing,step:this.stride,walk:this.walk,
+      nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,tea,meal,
       hold:weight*(putAway?smooth(1-m.age/.36):1),air:m?.air??0,
       brace:m?.shuffle??0,push:m?.push??0,rock:m?.rock??0,crouch:m?.anticipation??0,
       climb:this.motion?.stepping??0,ascending:this.motion?.to===2,

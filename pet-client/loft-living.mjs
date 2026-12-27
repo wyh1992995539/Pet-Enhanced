@@ -1,6 +1,6 @@
 import { T, TAU, rng, v, group, mat, mesh, ball, tube, bar, block, spin, oval, cyl, grid, painted, shade, batch, canvasTexture } from './loft-forms.mjs'
 import { oak,honey,lightOak,darkWood,edge,cream,linen,enamel,mist,indigo,ink,brass, books,frame,pot,olive } from './loft-finish.mjs'
-import { dining,chairs,desk,island } from './loft-layout.mjs'
+import { dining,chairs,desk,island,keyboard,movingKeys } from './loft-layout.mjs'
 import { mug } from './loft-lounge.mjs'
 const china=0xeef0eb, glaze=0xc6d6d8, iron=0x3b3b45,steel=0xbac3c8
 function bowl(g,x,y,z,r,c=china) {
@@ -173,9 +173,15 @@ function kitchenChair(g,f,c) {
   board(chair,honey,0,1.047,-.269,.594,.163,.075,.019)
   return chair
 }
-function diningArea(level,f) {
+function diningArea(level,f,seats) {
   const p=group(level,'餐厅')
-  for(const c of chairs)kitchenChair(p,f,c)
+  for(const c of chairs){
+    const chair=kitchenChair(p,f,c)
+    if(c===chairs[0]){
+      chair.userData.moving=true
+      seats.dine=batch(chair)
+    }
+  }
   const table=group(p,'餐桌',dining.x,0,dining.z)
   table.scale.y=.878
   const {board}=f
@@ -228,7 +234,7 @@ function diningArea(level,f) {
   return batch(p)
 }
 
-function computer(level,f,glow) {
+function computer(level,f,glow,seats) {
   const p=group(level,'书桌',desk.x,0,desk.z)
   p.rotation.y=-Math.PI/2
   const {board}=f
@@ -246,8 +252,35 @@ function computer(level,f,glow) {
   const wallpaper=mat(0xf4fffd,{basic:true,map:f.art})
   mesh(p,new T.PlaneGeometry(1.062,.575),wallpaper,0,1.309,-.151)
   block(p,0xdadcd6,-.014,.842,.261,.69,.034,.242,.012)
-  for(let j=0;j<4;j++)for(let i=0;i<13;i++)block(p,j===3&&i%3?cream:mist,-.296+i*.049,.862,.192+.047*j,.044,.011,.038)
+  const rows=['1234567890-=←','⇥QWERTYUIOP[]',"↑ASDFGHJKL;'↵",'⇧ZXCVBNM,./↑→']
+  const labels=canvasTexture(832,256,c=>{
+    c.textAlign='center'
+    c.textBaseline='middle'
+    c.font='bold 36px "Segoe UI",sans-serif'
+    c.fillStyle='#344f73'
+    rows.forEach((row,j)=>Array.from(row).forEach((ch,i)=>c.fillText(ch,i*64+32,j*64+32)))
+  })
+  const letters=mat(0xffffff,{map:labels,alphaTest:.31})
+  for(let j=0;j<4;j++)for(let i=0;i<13;i++){
+    const x=keyboard.x+i*keyboard.dx,z=keyboard.z+keyboard.dz*j
+    const color=j===2&&i===12?0xffcf7f:!i||i>=11||j===0?mist:cream
+    const key=block(p,color,x,keyboard.y,z,.044,.011,.038,.0035)
+    const id=j*13+i,active=movingKeys.has(id)
+    if(active){
+      key.name='键帽 '+id
+      key.userData.moving=true
+      seats.keys.set(id,key)
+    }
+    const shape=new T.PlaneGeometry(.029,.029)
+    const uv=shape.attributes.uv
+    for(let k=0;k<uv.count;k++)uv.setXY(k,(i+uv.getX(k))/13,(3-j+uv.getY(k))/4)
+    const label=mesh(active?key:p,shape,letters,active?0:x,keyboard.top+.00045-(active?keyboard.y:0),active?0:z)
+    label.rotation.x=-Math.PI/2
+    label.castShadow=false
+  }
   ball(p,china,.473,.839,.176,.056,.036,.091)
+  ball(p,indigo,.473,.870,.145,.008,.003,.023)
+  cyl(p,ink,.473,.872,.146,.015,.011).rotation.z=Math.PI/2
   mug(p,.81,.814,.179,.09,0xe9caa8)
   for(let i=0;i<8;i++){
     bar(p,[enamel,0xf6a85c,indigo,0xca6957][i%4],[.812,.849,.169],[.812+.082*Math.cos(i*2.4),1.086+Math.sin(i)*.044,.167+.062*Math.sin(i*2.4)],.009)
@@ -277,11 +310,19 @@ function computer(level,f,glow) {
   block(chair,f.fabric(0x6784a4),0,.88,.301,.653,.715,.133,.061,3).rotation.x=.117
   block(chair,f.fabric(0x7392ac),0,1.321,.372,.364,.208,.115,.056,3)
   for(const s of [-1,1]){
-    bar(chair,iron,[s*.319,.485,.039],[s*.319,.783,.036],.025)
-    block(chair,ink,s*.319,.8,.019,.073,.041,.312,.017)
+    // 两侧都有转轴。上椅前把扶手向后翻起，落座后再回到水平。
+    bar(chair,iron,[s*.319,.485,.177],[s*.319,.8,.177],.025)
+    cyl(chair,iron,s*.319,.8,.177,.035,.079).rotation.z=Math.PI/2
+    cyl(chair,brass,s*.356,.8,.177,.017,.009).rotation.z=Math.PI/2
+    const hinge=group(chair,s>0?'左扶手':'右扶手',s*.319,.8,.177)
+    hinge.userData.moving=true
+    block(hinge,ink,0,0,-.158,.073,.041,.312,.017)
+    seats.arms.push(hinge)
   }
   f.shadow(p,0,.009,.343,3.345,1.781,.375)
   f.shadow(chair,0,.01,0,1.139,1.12,.311)
+  chair.userData.moving=true
+  seats.desk=batch(chair)
   return batch(p)
 }
 export function makeLiving(level,f,wallR,wallB) {
@@ -294,7 +335,19 @@ export function makeLiving(level,f,wallR,wallB) {
   reader.position.set(5.06,1.325,-.607)
   monitor.position.set(5.041,1.258,-1.361)
   level.add(pendant,reader,monitor)
-  const kitchenSet=kitchen(level,f,lampShade),dine=diningArea(level,f),work=computer(level,f,lampShade)
+  const seats={arms:[],keys:new Map()}
+  const kitchenSet=kitchen(level,f,lampShade),dine=diningArea(level,f,seats),work=computer(level,f,lampShade,seats)
+  const origin=seats.desk.position.z
+  function adjustSeats({seat,slide=0,armLift=0,typing,hold=1,greeting=0}){
+    seats.dine.position.z=chairs[0].z-(seat==='dine'?slide:0)
+    seats.desk.position.z=origin+(seat==='desk'?slide:0)
+    for(const arm of seats.arms)arm.rotation.x=seat==='desk'?armLift:0
+    for(const key of seats.keys.values())key.position.y=keyboard.y
+    if(typing&&hold>.98)for(let i=0;i<2;i++){
+      const {id,depth}=typing[i]
+      if(i||!greeting)seats.keys.get(id).position.y-=depth
+    }
+  }
   const green=olive(level,f,3.99,-3.141)
   batch(green)
   const extra=group(wallB,'挂钟')
@@ -322,7 +375,7 @@ export function makeLiving(level,f,wallR,wallB) {
     hour.rotation.z=-(date.getHours()+date.getMinutes()/60)*TAU/12
   }
   tick(new Date())
-  return {kitchenSet,dine,work,tick,light(night){
+  return {kitchenSet,dine,work,tick,adjustSeats,light(night){
     pendant.intensity=night?3.29:.315
     reader.intensity=night?1.757:.167
     monitor.intensity=night?.26:.045

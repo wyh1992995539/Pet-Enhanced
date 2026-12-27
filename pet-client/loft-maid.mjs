@@ -45,6 +45,7 @@ export async function createMaid(){
   scene.scale.setScalar(unit)
   // 基础骨架负责接触，衣料使用原动作混合。发束、呆毛、鳍耳和鲸尾各有局部转轴。
   const joints=Object.fromEntries(hinges.map(k=>[k,scene.getObjectByName('Hinge_'+k)]))
+  const vertical=v(0,1,0),sideTurn=new T.Quaternion()
   const apply=(key,x,y,z,sx=1,sy=1,sz=1)=>{
     const obj=joints[key]
     obj.rotation.set(x,y,z)
@@ -143,6 +144,44 @@ export async function createMaid(){
     follow({settle:1,stair:state.stair,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
       air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,
       greet:action==='wave'?1:(state.greeting??+!!state.greet),voice:+!!state.talk},apply)
+    // 尾柄先贴着坐垫转向侧面，再弯曲尾端。反过来会把尾尖甩进椅背。
+    // 以连续的坐姿、卧姿权重驱动，避免到达座位的那一帧突然变形。
+    const chair=sit*(1-(state.brace||0))
+    const office=(state.seat??action)==='desk'
+    const air=state.air||0
+    const curl=Math.max(chair,state.fold||0)
+    if(curl||nap||air){
+      const lift=air*(1-curl)*(office?.51:1.195)
+      const tail=joints.Caudal.rotation
+      tail.x+=(office?.203:.277)*chair+.952*nap+lift+.524*air*(state.fold||0)*(1-chair)
+      tail.y-=.828*chair
+      tail.z+=.18*chair
+      joints.Caudal.quaternion.premultiply(sideTurn.setFromAxisAngle(vertical,1.582*curl+.416*curl*(1-chair)))
+      joints.Flukes.rotation.x-=(office?.644:.466)*chair
+    }
+    // 让两边的长发向内弯曲，避开办公椅的扶手，保留发顶的宽度。
+    if(chair){
+      joints.Tide_L.scale.y-=.055*chair
+      joints.Tide_R.scale.y-=.055*chair
+    }
+    const scoot=curl*(1-chair)
+    if(scoot){
+      joints.Cascade.scale.y-=.223*scoot
+      const lean=(state.seat??action)==='drink'?.16:1
+      joints.Cascade.rotation.x-=.232*scoot*lean
+      joints.Tide_R.rotation.x-=.151*scoot*lean
+      joints.Tide_L.rotation.x-=.151*scoot*lean
+      joints.Tide_L.scale.y-=.209*scoot
+      joints.Tide_R.scale.y-=.209*scoot
+    }
+    if(office&&(chair||air)){
+      const fold=Math.min(1,chair+air*1.045)
+      joints.Cascade.scale.x-=.316*fold
+      joints.Tide_L.rotation.z+=.47*fold+.14*(state.armLift||0)
+      joints.Tide_R.rotation.z-=.47*fold+.14*(state.armLift||0)
+      joints.Tide_L.scale.y-=.086*fold
+      joints.Tide_R.scale.y-=.086*fold
+    }
     body.position.copy(chest.position).multiplyScalar(1/unit)
     body.position.add(delta.set(0,.044,0).applyQuaternion(chest.quaternion))
     body.quaternion.copy(chest.quaternion)
@@ -183,7 +222,7 @@ export async function createMaid(){
     for(const {s,thigh,shin,shoe} of legs){
       const i=s<0?163:178
       n[i].position.copy(thigh.position)
-      n[i].position.z+=.137*sit
+      n[i].position.z+=.137*sit+.05*chair
       n[i].position.multiplyScalar(1/unit)
       n[i].quaternion.copy(thigh.quaternion)
       n[i].scale.setScalar(1.56/unit)
