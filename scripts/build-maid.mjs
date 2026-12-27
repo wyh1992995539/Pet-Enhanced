@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync} from 'node:fs'
 import {gzipSync} from 'node:zlib'
 import {createHash} from 'node:crypto'
 const raw=readFileSync(process.argv[2])
-if(createHash('sha256').update(raw).digest('hex')!=='be1b82cc10660cd495d709cac9d09b30dadfd0fe39baf86d6337236c8f2bd4e1')throw Error('模型版本不匹配')
+if(createHash('sha256').update(raw).digest('hex')!=='be101b331ab26a0e9286a0e52ef501882ef931b9f7108eb64598b0e7ccc65eb7')throw Error('模型版本不匹配')
 const gltf=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
 if([...gltf.buffers,...gltf.images].some(entry=>entry.uri))throw Error('仅允许内嵌资源')
 const chunks=gzipSync(raw,{level:9}).toString('base64').match(/.{1,8192}/g)

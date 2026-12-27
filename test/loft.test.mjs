@@ -34,7 +34,7 @@ test('3D 小屋离线模板及资源完整，前端不能读取本地凭据',()=
 test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整，所需资源全部内置',async()=>{
   const {default:parts}=await import('../pet-client/loft-maid-data.mjs')
   const raw=gunzipSync(Buffer.from(parts.join(''),'base64'))
-  assert.equal(createHash('sha256').update(raw).digest('hex'),'be1b82cc10660cd495d709cac9d09b30dadfd0fe39baf86d6337236c8f2bd4e1')
+  assert.equal(createHash('sha256').update(raw).digest('hex'),'be101b331ab26a0e9286a0e52ef501882ef931b9f7108eb64598b0e7ccc65eb7')
   assert.equal(raw.toString('ascii',0,4),'glTF')
   const {images,buffers,nodes,meshes,animations,skins,extras:{driver}}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
   assert.ok([...images,...buffers].every(o=>!o.uri))
@@ -62,6 +62,51 @@ test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整�
     const hinge=named('Hinge_'+key)
     assert.ok(hinge)
     for(const path of ['rotation','scale'])assert.ok(animations.every(a=>a.channels.some(c=>nodes[c.target.node]===hinge&&c.target.path===path)))
+  }
+})
+
+test('外卷、左右侧发和尾鳍的两端绑定正确，过渡区的骨骼权重完整',async()=>{
+  const {default:chunks}=await import('../pet-client/loft-maid-data.mjs')
+  const data=gunzipSync(Buffer.from(chunks.join(''),'base64')),end=20+data.readUInt32LE(12)
+  const {nodes,skins,meshes,bufferViews,accessors}=JSON.parse(data.toString('utf8',20,end))
+  function values(index,type,dim){
+    const a=accessors[index],v=bufferViews[a.bufferView]
+    assert.equal(a.componentType,type)
+    assert.equal(a.type,dim===4?'VEC4':'VEC3')
+    const View=type===5126?Float32Array:Uint16Array
+    const stride=View.BYTES_PER_ELEMENT*dim
+    assert.equal(v.byteStride??stride,stride)
+    const offset=(v.byteOffset??0)+(a.byteOffset??0)
+    return new View(data.buffer,data.byteOffset+end+8+offset,a.count*dim)
+  }
+  for(const name of ['Cascade','Tide_L','Tide_R','Caudal']){
+    const part=nodes.find(n=>n.name===name),tail=name==='Caudal'
+    const ids=skins[part.skin].joints.map(i=>nodes[i].name)
+    assert.deepEqual(ids,tail?['Hinge_Caudal','Hinge_Flukes']:['Pearl','Hinge_'+name])
+    const attr=meshes[part.mesh].primitives[0].attributes
+    const pos=values(attr.POSITION,5126,3),w=values(attr.WEIGHTS_0,5126,4),j=values(attr.JOINTS_0,5123,4)
+    assert.equal(w.length,j.length)
+    assert.equal(pos.length/3,w.length/4)
+    let root=0,blend=0,tip=0,lastDepth=-Infinity,lastWeight=-1
+    const rows=[]
+    for(let i=0;i<w.length;i+=4){
+      const depth=-pos[3*i/4+(tail?2:1)]
+      const valid=Number.isFinite(depth)&&w[i]>=0&&w[i+1]>=0&&Math.abs(w[i]+w[i+1]-1)<1e-6
+      assert.ok(valid&&w[i+2]===0&&w[i+3]===0)
+      assert.ok(j[i]===0&&(w[i+1]<=1e-7||j[i+1]===1))
+      rows.push([depth,w[i+1]])
+      if(w[i+1]===0)root++
+      else if(w[i+1]===1)tip++
+      else blend++
+    }
+    // 以绑定姿势下的纵向距离排序，检测左右侧发或尾尖从远端骨骼突然跳回根部的情况。
+    rows.sort((a,b)=>a[0]-b[0])
+    for(const [depth,weight] of rows){
+      assert.ok(weight>=lastWeight-1e-5&&weight-lastWeight<=.02+8*(depth-lastDepth),name)
+      lastDepth=depth
+      lastWeight=weight
+    }
+    assert.ok(root&&tip&&blend,name)
   }
 })
 

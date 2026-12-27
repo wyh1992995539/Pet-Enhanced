@@ -164,6 +164,20 @@ export async function createMaid(){
       joints.Tide_L.scale.y-=.055*chair
       joints.Tide_R.scale.y-=.055*chair
     }
+    // 下楼时让后发的外卷跟着抬尾向前收，越过后面的台阶。
+    if(state.stair){
+      const sweep=state.stair
+      joints.Cascade.scale.z-=.27*sweep
+      joints.Cascade.scale.y-=.089*sweep
+      joints.Tide_L.scale.z-=.21*sweep
+      joints.Tide_R.scale.z-=.21*sweep
+    }
+    // 躺下时，后发从枕边滑开，避免外卷压入床面。
+    if(nap){
+      joints.Cascade.scale.z-=.085*nap
+      joints.Cascade.scale.y-=.045*nap
+      joints.Cascade.rotation.x-=.054*nap
+    }
     const scoot=curl*(1-chair)
     if(scoot){
       joints.Cascade.scale.y-=.223*scoot
@@ -176,9 +190,11 @@ export async function createMaid(){
     }
     if(office&&(chair||air)){
       const fold=Math.min(1,chair+air*1.045)
+      joints.Caudal.scale.x-=.076*fold
+      joints.Caudal.scale.z-=.028*fold
       joints.Cascade.scale.x-=.316*fold
-      joints.Tide_L.rotation.z+=.47*fold+.14*(state.armLift||0)
-      joints.Tide_R.rotation.z-=.47*fold+.14*(state.armLift||0)
+      joints.Tide_L.rotation.z+=.498*fold+.14*(state.armLift||0)
+      joints.Tide_R.rotation.z-=.498*fold+.14*(state.armLift||0)
       joints.Tide_L.scale.y-=.086*fold
       joints.Tide_R.scale.y-=.086*fold
     }
