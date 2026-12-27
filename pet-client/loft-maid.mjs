@@ -216,8 +216,10 @@ export async function createMaid(local){
       joints.Cascade.rotation.x-=.232*scoot*lean
       joints.Tide_R.rotation.x-=.151*scoot*lean
       joints.Tide_L.rotation.x-=.151*scoot*lean
-      joints.Tide_L.scale.y-=.249*scoot
-      joints.Tide_R.scale.y-=.249*scoot
+      // 内置造型的发梢更长。身体移到茶几旁时再抬高些，避免擦过坐垫。
+      const gather=(dress ? .249 : .292)*scoot
+      joints.Tide_L.scale.y-=gather
+      joints.Tide_R.scale.y-=gather
     }
     if(office&&(chair||air)){
       const fold=Math.min(1,chair+air*1.045)
