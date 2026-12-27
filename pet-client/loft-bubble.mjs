@@ -115,7 +115,9 @@ export function createBubble(stage){
     if(parts.length===1&&words.offsetHeight>parseFloat(getComputedStyle(words).lineHeight)+1){
       const range=document.createRange(),height=words.offsetHeight
       range.selectNodeContents(words)
-      const widest=Math.max(0,...Array.from(range.getClientRects(),rect=>rect.width))
+      // Range 给出动画缩放后的屏幕宽度，CSS 的 max-width 使用缩放前的布局宽度。
+      const scale=words.getBoundingClientRect().width/words.offsetWidth||1
+      const widest=Math.max(0,...Array.from(range.getClientRects(),rect=>rect.width))/scale
       if(widest&&widest<words.clientWidth-12){
         words.style.maxWidth=Math.ceil(widest+4)+'px'
         if(words.offsetHeight>height)words.style.removeProperty('max-width')
