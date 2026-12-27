@@ -267,7 +267,7 @@ async function refreshConfig() {
       applyChatHotkey()
       if (wasChatEnabled && !chatCfg.enabled && loft?.active()) {
         loftDraft = ''
-        resumePanel = nextOpen = false
+        resumePanel = false
         loft.send({ type: 'disabled' })
         reportChatState()
       }
@@ -397,7 +397,7 @@ async function pollLoop() {
           deliverReply(e)
         } else if (e.type === 'chatClose' && !firstBoot) {
           if (loft?.active()) {
-            resumePanel = nextOpen = false
+            resumePanel = false
             loftDraft = ''
             loft.send({ type: 'close' })
           } else closeChatWin() // 关键字关闭（服务端兜底闸下发）
@@ -2648,8 +2648,7 @@ function voiceResult(turn, data) {
   if (!turn.room || !loft?.owns(turn.room) || !loftAccess().local) return
   if (data.houseMissed) voiceNotice('这次没有收到新安排，可以直接说「上楼睡觉」。')
   // 和语音对讲共享一次问答。仅在眼前的小屋显示，不再次发到 /chat。
-  if (data.heard || data.replyText) loft.send({ type: 'voiceReply',
-    heard: String(data.heard || '').slice(0, 500), text: String(data.replyText || '').slice(0, 500) })
+  if (data.replyText) loft.send({ type: 'voiceReply', text: String(data.replyText).slice(0, 500) })
 }
 
 function setLocalVoice(enabled) {
@@ -2905,7 +2904,6 @@ function enterByRequest(visit, data) {
 let desktopDraft = ''
 let loftDraft = ''
 let resumePanel = false
-let nextOpen = false
 const receivedChat = new Set()
 function deliverReply(d) {
   if (!chatCfg.enabled || (loft?.active() && !loftAccess().local)) return
@@ -2939,8 +2937,7 @@ function initLoft() {
       houseReady = true
       reportChatState()
       reportLoftVoice()
-      if (chatCfg.enabled) loft.send({ type: 'resume', text: loftDraft, open: nextOpen })
-      nextOpen = false
+      if (chatCfg.enabled) loft.send({ type: 'resume', text: loftDraft })
       applyTrayMenu()
     },
     onLost() {
@@ -2959,7 +2956,7 @@ function initLoft() {
     },
     onLeave(drop) { showPetFromHouse(drop ? screen.getCursorScreenPoint() : null) },
     onDraft(text) { loftDraft = text },
-    onDismiss() { resumePanel = nextOpen = false; loftDraft = '' },
+    onDismiss() { resumePanel = false; loftDraft = '' },
     onBusy: () => reportChatState(true),
     onReply: deliverReply,
     onExit(w, classic) {
@@ -2971,7 +2968,7 @@ function initLoft() {
       const reopen = resumePanel || !!loftDraft
       const draft = loftDraft
       loftDraft = ''
-      resumePanel = nextOpen = false
+      resumePanel = false
       if (classic) openClassicHouse()
       else showPetFromHouse(null)
       if (chatCfg.enabled && reopen && !classic) {
@@ -2998,7 +2995,7 @@ function openHouse() {
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const applet = initLoft()
     houseWin = applet.open(area)
-    resumePanel = nextOpen = chatOpen
+    resumePanel = chatOpen
     loftDraft = desktopDraft
     if (chatWin) releaseCloud()
     win?.hide()

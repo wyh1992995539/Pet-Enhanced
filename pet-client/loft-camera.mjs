@@ -61,7 +61,7 @@ export function createCamera(areas){
     }
     zoom=clamp(zoom*Math.exp(clamp(delta*.00121,-.454,.454)),.313,1.89)
   }
-  function frame(life,dt,chat=false){
+  function frame(life,dt){
     const {x,y,z,floor,key,nap,motion}=life
     faceToward=null
     const base=H*(floor-1)
@@ -149,10 +149,6 @@ export function createCamera(areas){
       }
       a+=turn;t+=tilt;r=clamp(r*zoom,1.457,21)
       tx+=pan.x;tz+=pan.z
-    }
-    if(chat){
-      const offset=r*clamp(110/Math.max(440,window.innerHeight),.113,.263)
-      tx+=offset*Math.cos(a);tz-=offset*Math.sin(a)
     }
     t=clamp(t,-.077,1.526)
     const k=first?1:1-Math.exp(-dt*(life.walk?8.5:6.9))

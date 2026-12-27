@@ -1,3 +1,6 @@
+@font-face {
+  font-family:PetRound;src:url("./PetRound.woff2") format("woff2");font-display:swap;
+}
 :root {
   --ink: #293c57; --muted:#766d68; --accent:#315680; --deep:#223d65;
   --paper:rgba(255,250,241,.944); --line:rgba(71,52,39,.13);
@@ -49,8 +52,8 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 .identity>:last-child {color:#9b8065}
 .identity>:last-child svg {width:17px;height:17px}
 .toolbar {display:flex;padding:5px 8px;align-items:center;border-radius:26px}
-.toolbar button,.views button,.chatHead button {height:37px;min-width:37px;border-radius:20px;font-size:13px;font-weight:600}
-.toolbar button:hover,.views button:hover,.chatHead button:hover {background:#e7e5de}
+.toolbar button,.views button {height:37px;min-width:37px;border-radius:20px;font-size:13px;font-weight:600}
+.toolbar button:hover,.views button:hover:hover {background:#e7e5de}
 .toolbar .line {width:1px;height:18px;background:var(--line);margin:0 6px}
 #exit,#auto {padding:0 8px}
 .switch {width:27px;height:16px;background:#aaa29b;border-radius:15px;padding:3px;transition:background .15s}
@@ -58,11 +61,43 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 #auto[aria-pressed="true"] .switch {background:#438775}
 #auto[aria-pressed="true"] .switch:before {transform:translateX(11px)}
 #time svg {color:#ad6a23}
-#tag,#toast,#speech {position:absolute;max-width:min(400px,66vw);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:14px;background:#20334ce3;color:white;padding:7px 15px;box-shadow:var(--shadow)}
+#tag,#toast {position:absolute;max-width:min(400px,66vw);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:14px;background:#20334ce3;color:white;padding:7px 15px;box-shadow:var(--shadow)}
 #toast {left:50%;transform:translateX(-50%);bottom:calc(86px + var(--edge));border-radius:24px}
 #tag {padding:5px 11px;border-radius:10px;font-size:12px}
-#speech {transform:translate(-50%,-100%);max-width:250px;color:var(--ink);background:#fffdf6ee;font-size:14px;padding:13px 16px;text-align:left;line-height:1.7}
-#speech:after {content:"";position:absolute;top:100%;left:47%;border:7px solid transparent;border-top:9px solid #fffdf6ee}
+/* 沿用桌面的蓝色与圆体。气泡尺寸由文字决定，尖角独立指向投影中的角色。 */
+#speech {
+  --bubble:#465b95;--tail:50%;
+  position:absolute;left:0;top:0;width:max-content;max-width:min(340px,39vw);min-width:58px;
+  padding:12px 19px;background:var(--bubble);color:#fff;border-radius:21px;
+  box-shadow:inset 0 1px 0 #ffffff36,0 0 0 1px #29396966;
+  filter:drop-shadow(0 5px 9px #18244838);animation:appear .16s ease-out;
+}
+@keyframes appear {from{translate:0 4px;scale:.97}}
+#speech:after {content:"";position:absolute;width:16px;height:16px;z-index:-1;border-radius:3px;background:var(--bubble);transform:translate(-50%,-50%) rotate(45deg)}
+#speech[data-side="above"]:after {top:100%;left:var(--tail)}
+#speech[data-side="below"]:after {top:0;left:var(--tail)}
+#speech[data-side="right"]:after {top:var(--tail);left:0}
+#speech[data-side="left"]:after {top:var(--tail);left:100%}
+#reply {
+  font:17px/26px PetRound,"Microsoft YaHei UI",sans-serif;font-synthesis:none;-webkit-text-stroke:.12px;
+  text-wrap:pretty;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;cursor:text;
+  scrollbar-width:thin;scrollbar-color:#c7d8ff transparent;overscroll-behavior:contain
+}
+#reply::selection {color:var(--ink);background:#e7efff}
+#speech:has(#pages[hidden]) #reply {text-align:center;text-wrap:balance}
+#pages {display:flex;justify-content:center;align-items:center;gap:5px;margin:4px -6px -6px}
+#pages button {height:26px;width:29px;border-radius:15px;color:#f3f7ff}
+#pages button:hover:enabled {background:#ffffff26}
+#pages button:disabled {opacity:.35}
+#pages svg {width:14px;height:14px;stroke-width:2.3}
+#prevPage svg {transform:rotate(180deg)}
+#pageNumber {font-size:12px;color:#e2edff;font-variant-numeric:tabular-nums}
+#thinking {height:20px;display:flex;align-items:center;gap:5px}
+#thinking i {width:6px;height:6px;background:#f0f5ff;border-radius:50%;animation:dot 1.2s ease-in-out infinite}
+#thinking i:nth-child(2){animation-delay:.14s}
+#thinking i:nth-child(3){animation-delay:.28s}
+@keyframes dot {0%,60%,100%{opacity:.65}30%{transform:translateY(-4px);opacity:1}}
+@media(prefers-reduced-motion:reduce){#thinking i,#speech,#compose{animation:none}}
 .views,#talk,#dock {position:absolute;bottom:var(--edge)}
 .views {display:flex;left:var(--edge);padding:5px 7px;border-radius:26px}
 .views button[aria-pressed="true"],.views button[aria-pressed="true"]:hover {color:#fff;background:var(--accent)}
@@ -77,9 +112,8 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 #talk {right:var(--edge);color:#fffdf7;padding:0 21px;height:50px;gap:9px;border-radius:28px;background:var(--deep);border:1px solid #ffffff54;font-size:15px;font-weight:600;box-shadow:var(--shadow)}
 #talk:hover {background:var(--accent)}
 #mic {position:absolute;right:calc(var(--edge) + 114px);bottom:var(--edge);height:50px;width:50px;border-radius:50%;color:var(--accent)}
-#mic:hover,#chatMic:hover {background:#e3edf6}
-#mic[aria-pressed=true],#chatMic[aria-pressed=true] {background:var(--accent);color:white}
-#overlay:has(#conversation:not([hidden])) #mic {display:none}
+#mic:hover {background:#e3edf6}
+#mic[aria-pressed=true] {background:var(--accent);color:white}
 #overlay #live {position:absolute;top:calc(var(--edge) + 69px);left:var(--edge);display:grid;justify-items:start;gap:9px;pointer-events:none}
 #live section {pointer-events:auto;display:flex;align-items:center;gap:4px;padding:8px 9px 8px 16px;border-radius:19px}
 #live button {width:33px;height:33px;border-radius:50%}
@@ -94,13 +128,12 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 #level {display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:#dfe9f1}
 #voiceBar[data-state=listening] #level {background:#397e71;color:white;box-shadow:0 0 0 var(--ring,1px) #39857339}
 #live #voiceSend {width:52px;color:white;background:var(--accent);border-radius:18px}
-.chatHead #chatMic:not([hidden]) + #minimize {margin-left:0}
 #settings {max-height:calc(100vh - 102px);overflow:auto;scrollbar-width:thin}
 @media(max-width:1030px) {
   #mic {right:calc(var(--edge) + 103px)}
 }
 @media(max-width:800px),(max-height:570px) {
-  #mic {right:calc(var(--edge) + 54px);height:47px;width:47px}
+  #mic {right:calc(var(--edge) + 91px);height:46px;width:46px}
   #overlay #live {top:calc(var(--edge) + 64px)}
   #live section {padding:6px 7px 6px 11px;gap:2px}
   #live button {width:30px;height:30px}
@@ -120,19 +153,27 @@ dl {font-size:12px;display:grid;grid-template-columns:46px auto;gap:5px;margin:1
 dt {font-weight:600}
 dd {margin:0;color:#645954;line-height:1.7}
 #switchClassic {width:100%;font-size:13px}
-#conversation {position:absolute;right:var(--edge);bottom:var(--edge);width:min(340px,calc(100vw - 32px));height:min(540px,calc(100vh - 116px));display:flex;flex-direction:column;z-index:2;overflow:hidden;background:#fffaf2f7}
-.chatHead {display:flex;align-items:center;padding:13px 15px;gap:11px;border-bottom:1px solid var(--line)}
-.chatHead button {margin-left:auto}
-#messages {flex:1;min-height:0;overflow-y:auto;padding:15px;display:flex;flex-direction:column;align-items:flex-start;gap:13px;scrollbar-width:thin;user-select:text}
-#messages p {margin:0;overflow-wrap:anywhere;max-width:88%;background:#efe9df;color:#302e36;padding:9px 12px;border-radius:14px 14px 14px 3px;white-space:pre-wrap;line-height:1.68}
-#messages p.user {align-self:end;background:var(--accent);color:white;border-radius:14px 14px 3px 14px}
-#messages p.note {margin:auto;align-self:center;text-align:center;color:var(--muted);background:transparent;font-size:13px}
-#hint {font-size:12px;color:#805939;padding:0 15px}
-#compose {margin:10px 12px 12px;padding:8px;display:flex;gap:5px;align-items:end;border-radius:16px;background:white;border:1px solid #dacfc3}
-#compose:focus-within {border-color:#89a8ca}
-textarea {resize:none;flex:1;min-width:0;outline:none!important;border:0;background:none;padding:2px 5px;user-select:text}
-#compose button {background:var(--accent);width:35px;height:35px;border-radius:12px;color:white}
-#compose button:hover {background:var(--deep)}
+/* 只在书写期间替换动作栏，镜头、角色和语音键留在原位。 */
+#overlay:has(#compose:not([hidden])) :is(#dock,#actions) {display:none}
+#overlay:has(#compose:not([hidden])) #toast {bottom:calc(var(--edge) + 136px)}
+#talk[aria-expanded="true"] {background:var(--paper);color:var(--deep)}
+#compose {
+  position:absolute;left:50%;bottom:var(--edge);transform:translateX(-50%);
+  width:min(526px,calc(100vw - 404px));padding:8px 9px 8px 15px;
+  display:flex;align-items:center;gap:12px;border-radius:29px;background:#fffcf7fa;
+}
+#compose:focus-within {box-shadow:var(--shadow),0 0 0 2px #6886ad73}
+#compose>span {display:grid;place-items:center;color:var(--accent);flex:none}
+#compose>span svg {width:26px;height:26px;stroke-width:1.55}
+#compose textarea {
+  background:none;border:0;flex:1;min-width:0;resize:none;min-height:26px;max-height:104px;outline:none!important;
+  font-size:16px;line-height:26px;user-select:text;caret-color:var(--deep);padding:0;scrollbar-width:thin;
+}
+#compose textarea::placeholder {color:#828691}
+#compose button {background:var(--accent);width:40px;height:40px;border-radius:50%;color:#fff;flex:none;align-self:end}
+#compose button svg {width:19px;height:19px;margin-right:2px}
+#compose button:hover:enabled {background:var(--deep)}
+#compose button:disabled {color:#687d96;background:#e4ebf3;opacity:1}
 #restore {position:fixed;right:0;bottom:0;opacity:0;color:white;padding:20px}
 #restore:hover,#restore:focus-visible {opacity:1}
 @media(max-width:1030px) {
@@ -142,15 +183,19 @@ textarea {resize:none;flex:1;min-width:0;outline:none!important;border:0;backgro
 }
 @media(max-width:800px), (max-height:570px) {
   :root{--edge:12px}
-  .optional,#talk span:nth-child(2){display:none}
+  .optional{display:none}
   .toolbar,.identity {padding:4px 6px}
   #dock,#actions {padding:4px;gap:0}
   #dock button,#actions button {height:48px;width:49px;font-size:11px;gap:2px}
   #dock button svg,#actions button svg {width:20px;height:20px}
   #actions {bottom:calc(var(--edge) + 66px)}
-  #talk {height:47px;width:47px;padding:0}
+  #talk {height:46px;width:84px;padding:0;gap:5px;font-size:14px}
+  #talk svg {width:18px}
+  #compose {width:min(526px,calc(100vw - 242px));left:calc(50% - 47px);padding:6px 7px 6px 14px;gap:9px}
+  #compose textarea {font-size:15px;max-height:78px}
+  #speech {padding:10px 15px;border-radius:18px;max-width:min(263px,33vw)}
+  #reply {font-size:15px;line-height:23px}
   #settings {top:62px;max-height:calc(100% - 75px);overflow:auto}
-  #conversation {height:calc(100vh - 86px)}
   #toast {bottom:76px}
 }
 @media(max-width:585px) {
@@ -159,20 +204,12 @@ textarea {resize:none;flex:1;min-width:0;outline:none!important;border:0;backgro
   .views {bottom:81px}
 }
 
-@media(max-width:1330px) {
-  #conversation {bottom:calc(var(--edge) + 84px);height:min(490px,calc(100vh - 196px))}
+@media(max-width:1030px) and (min-width:801px) and (min-height:571px) {
+  #compose {width:min(508px,calc(100vw - 300px));left:calc(50% - 52px)}
 }
-@media(max-width:1080px) {
-  #conversation {width:clamp(275px,35vw,322px)}
-  #overlay:has(#conversation:not([hidden])) #actions {left:calc(50% - 139px)}
-}
-@media(max-width:850px), (max-height:580px) {
-  #overlay:has(#conversation:not([hidden])) :is(#dock,#actions,#toast) {display:none}
-  #conversation {height:calc(100vh - 94px);bottom:var(--edge);width:min(305px,42vw)}
-  #overlay:has(#conversation:not([hidden])) .views {bottom:var(--edge);flex-direction:row}
-  .chatHead {padding:8px 10px}
-  #messages {padding:11px;gap:8px}
-  #messages p {max-width:94%;font-size:13px}
-  #compose {margin:8px}
-  #hint {padding:0 13px}
+@media(max-width:585px) {
+  #compose {left:12px;width:calc(100vw - 127px);transform:none}
+  #compose>span {display:none}
+  #overlay:has(#compose:not([hidden])) .views {display:none}
+  #speech {max-width:60vw}
 }

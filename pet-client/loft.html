@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <title>大肥鱼的家</title>
   <link rel="stylesheet" href="./loft.css">
   <script type="module" src="./loft-app.mjs"></script>
@@ -51,7 +51,15 @@
     </div>
     <div id="tag" hidden></div>
     <div id="toast" role="status" hidden></div>
-    <button id="speech" hidden></button>
+    <div id="speech" hidden>
+      <div id="reply" role="status" aria-live="polite" aria-atomic="true"></div>
+      <span id="thinking" aria-label="大肥鱼正在想" role="status" hidden><i></i><i></i><i></i></span>
+      <div id="pages" hidden>
+        <button id="prevPage" aria-label="上一页" title="上一页" data-icon="chevron"></button>
+        <span id="pageNumber"></span>
+        <button id="nextPage" aria-label="下一页" title="下一页" data-icon="chevron"></button>
+      </div>
+    </div>
     <nav class="glass views" aria-label="镜头">
       <button data-camera="room" data-icon="home" title="小屋全景  1" aria-label="小屋全景"></button>
       <button data-camera="follow" data-icon="focus" title="跟随大肥鱼  2" aria-label="跟随大肥鱼"></button>
@@ -64,28 +72,25 @@
       <label>画质<select id="quality"><option value="fine">细腻</option><option value="light">流畅</option></select></label>
       <dl>
         <dt>移动</dt><dd>点地板，或直接拖她</dd>
-        <dt>互动</dt><dd>点家具，点她打开对话</dd>
+        <dt>写字</dt><dd>点「写字」输入，回车发送，Esc 收起。鼠标移到气泡上可停留阅读。</dd>
         <dt>安排</dt><dd>试试「先吃饭，再去睡觉觉吧」</dd>
         <dt class="voiceHelp" hidden>对讲</dt><dd class="voiceHelp" hidden>点麦克风说话，再点一次发送</dd>
         <dt>镜头</dt><dd>拖动旋转，右键拖动平移，滚轮缩放</dd>
-        <dt>快捷键</dt><dd>1–4 切换镜头，H 隐藏操作栏，回车对话</dd>
+        <dt>快捷键</dt><dd>1–4 切换镜头，H 隐藏操作栏，回车写字</dd>
       </dl>
       <button id="switchClassic">打开原版小屋</button>
     </section>
     <aside id="actions" hidden class="glass card" aria-label="更多活动"></aside>
     <nav id="dock" class="glass" aria-label="互动"></nav>
     <button id="mic" class="glass" data-icon="mic" title="语音对讲" aria-label="语音对讲" hidden></button>
-    <button id="talk" title="和大肥鱼聊天  Enter"><span data-icon="chat"></span><span>对话</span><i hidden></i></button>
-    <section id="conversation" class="glass" hidden>
-      <div class="chatHead"><span data-icon="whale" class="brand"></span>
-        <span class="description"><b>大肥鱼</b><span id="connection">读取桌宠状态…</span></span>
-        <button id="chatMic" data-icon="mic" title="语音对讲" aria-label="语音对讲" hidden></button>
-        <button data-icon="minus" id="minimize" title="收起对话" aria-label="收起对话"></button>
-      </div>
-      <div id="messages" role="log" aria-live="polite"></div>
-      <div id="hint" role="status"></div>
-      <form id="compose"><textarea rows="2" maxlength="500" aria-label="发给大肥鱼" placeholder="和大肥鱼说说话…"></textarea><button type="submit" data-icon="send" title="发送  Enter" aria-label="发送"></button></form>
-    </section>
+    <button id="talk" title="写字  Enter" aria-controls="compose" aria-expanded="false">
+      <span data-icon="write"></span><span data-icon="cancel" hidden></span><span id="writeLabel">写字</span><i hidden></i>
+    </button>
+    <form id="compose" class="glass" aria-label="给大肥鱼写字" hidden>
+      <span data-icon="whale"></span>
+      <textarea rows="1" maxlength="500" aria-label="发给大肥鱼" placeholder="和大肥鱼说说话…" spellcheck="false"></textarea>
+      <button type="submit" data-icon="send" title="发送  Enter" aria-label="发送" disabled></button>
+    </form>
   </main>
   <button id="restore" title="显示操作栏  H" data-icon="eye" aria-label="显示操作栏" hidden></button>
 </body>

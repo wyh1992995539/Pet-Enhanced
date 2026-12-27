@@ -97,7 +97,7 @@ function controls(stage){
     else if(plan.mode==='append')note('已加到后面。')
     return ok
   }
-  const chat=conversation({stage,bridge,arrange,readState,onOpen(){visible(true);menus();if(rig.mode==='room')rig.reset('follow')}})
+  const chat=conversation({stage,bridge,arrange,readState,note,onOpen(){visible(true);menus();tag.hidden=true}})
   get('planStop').onclick=()=>arrange({mode:'stop'})
   get('planNext').onclick=()=>arrange({mode:'next'})
   get('planPause').onclick=()=>arrange({mode:life.sequence?.paused?'resume':'pause'})
@@ -132,19 +132,17 @@ function controls(stage){
       if(!r?.ok)note(({focus:'请先关闭专注模式。',busy:'请稍等上一句回复。',disabled:'请先开启桌宠语音对讲。'})[r?.reason]||'暂时没连上语音对讲。')
     }catch{note('暂时没连上语音对讲。')}
   }
-  for(const id of ['mic','chatMic','voiceSend'])get(id).onclick=()=>mic(false)
+  for(const id of ['mic','voiceSend'])get(id).onclick=()=>mic(false)
   get('voiceCancel').onclick=()=>mic(true)
   function voice(msg){
     const enabled=!!msg.enabled,active=enabled&&msg.state!=='idle',listening=active&&msg.state==='listening'
     if(active)visible(true)
     chat.voice(active,msg)
-    for(const id of ['mic','chatMic']){
-      const b=get(id)
-      b.hidden=!enabled
-      b.setAttribute('aria-pressed',String(active))
-      b.title=(listening?'发送录音':active?'取消对讲':'语音对讲')+(msg.hotkey?'  '+msg.hotkey:'')
-      b.setAttribute('aria-label',b.title)
-    }
+    const b=get('mic')
+    b.hidden=!enabled
+    b.setAttribute('aria-pressed',String(active))
+    b.title=(listening?'发送录音':active?'取消对讲':'语音对讲')+(msg.hotkey?'  '+msg.hotkey:'')
+    b.setAttribute('aria-label',b.title)
     for(const item of document.querySelectorAll('.voiceHelp'))item.hidden=!enabled
     const bar=get('voiceBar')
     bar.hidden=!active;bar.dataset.state=msg.state
@@ -196,7 +194,7 @@ function controls(stage){
     if(msg?.type==='chat')chat.receive(msg)
     if(msg?.type==='accepted')chat.accepted()
     if(msg?.type==='note'&&msg.text&&!chat.shown)chat.showSpeech(msg.text)
-    if(msg?.type==='resume'){chat.resume(msg.text);if(msg.open)chat.open()}
+    if(msg?.type==='resume')chat.resume(msg.text)
     if(msg?.type==='open')chat.open()
     if(msg?.type==='toggle'){if(chat.shown)chat.close();else chat.open()}
     if(msg?.type==='close')chat.dismiss()
@@ -230,13 +228,7 @@ function controls(stage){
       for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.action===life.goal))
     }
     syncState()
-    if(!get('speech').hidden){
-      const p=stage.pet.head.position.clone()
-      stage.pet.head.getWorldPosition(p);p.y+=.438;p.project(rig.camera)
-      const x=Math.min(innerWidth-146,Math.max(146,(p.x+1)*.5*innerWidth))
-      const y=Math.max(get('speech').offsetHeight+22,Math.min(innerHeight-154,(1-p.y)*.5*innerHeight))
-      get('speech').style.left=x+'px';get('speech').style.top=y+'px'
-    }
+    chat.update()
   }
   return {menus,order,arrange,chat,visible,update,message,unsubscribe,light,auto,syncState}
 }
@@ -291,7 +283,7 @@ function pointers(stage,ui){
       stage.releaseGrab(!outside)
       ui.syncState()
     }else if(!moved&&button===0&&hit){
-      if(hit.id==='pet')ui.chat.open()
+      if(hit.id==='pet')life.attention()
       else if(hit.id==='floor'){
         const destination=life.go(...hit.point)
         if(destination){stage.markAt(...destination);ui.syncState()}
@@ -305,18 +297,19 @@ function pointers(stage,ui){
   window.addEventListener('blur',cancel)
   canvas.addEventListener('wheel',e=>{scroll+=e.deltaY;tag.hidden=true;e.preventDefault()},{passive:false})
   window.addEventListener('keydown',e=>{
-    if(e.isComposing||e.ctrlKey||e.altKey||e.metaKey)return
+    if(e.isComposing||e.keyCode===229||e.ctrlKey||e.altKey||e.metaKey)return
     const k=e.key.toLowerCase()
     if(k==='escape'){
       if(active)cancel()
       else if(!get('actions').hidden||!get('settings').hidden)ui.menus()
       else if(ui.chat.shown)ui.chat.close()
+      else if(ui.chat.speaking&&!overlay.hidden)ui.chat.hideSpeech()
       else ui.visible(true)
       return
     }
     if(['TEXTAREA','SELECT','INPUT'].includes(e.target.tagName))return
     if(k==='h')ui.visible(overlay.hidden)
-    if(k==='enter'&&e.target.tagName!=='BUTTON'){e.preventDefault();ui.chat.open()}
+    if(k==='enter'&&!e.repeat&&e.target.tagName!=='BUTTON'){e.preventDefault();ui.chat.open()}
     if(views[+k-1])rig.reset(views[+k-1])
     if(k==='+'||k==='=')rig.scale(-120)
     if(k==='-')rig.scale(120)
@@ -328,7 +321,7 @@ function pointers(stage,ui){
       const e=move;move=null
       const hit=stage.steer(e.clientX/innerWidth,e.clientY/innerHeight)
       canvas.dataset.hit=hit?.id==='pet'?'pet':hit?.id==='floor'?'floor':hit?'pick':''
-      hint(e,hit?.id==='pet'?'点击对话 · 拖动挪位置':labels[hit?.id])
+      hint(e,hit?.id==='pet'?'拖动挪位置':labels[hit?.id])
     }
   }
 }
@@ -347,7 +340,7 @@ async function start(){
   ui.update()
   get('boot').hidden=true;overlay.hidden=false
   if(!bridge||pref.read('tip','')!=='seen'){
-    note('点地板移动 · 拖动她换位置 · 滚轮缩放',5600);pref.write('tip','seen')
+    note('点地板移动 · 拖动她换位置 · 点「写字」聊天',5600);pref.write('tip','seen')
   }
   function loop(now){
     if(stopped)return
@@ -364,7 +357,7 @@ async function start(){
   }
   animation=requestAnimationFrame(loop)
   window.addEventListener('pagehide',()=>{
-    stopped=true;pause();ui.unsubscribe?.();stage.destroy()
+    stopped=true;pause();ui.unsubscribe?.();ui.chat.destroy();stage.destroy()
   },{once:true})
 }
 export const ready=start().catch(e=>{console.error(e);failure('没有成功启动三维画面。请检查显卡加速，或暂时使用原版小屋。')})

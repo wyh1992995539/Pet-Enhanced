@@ -98,7 +98,7 @@ export async function createStage(canvas,initial={}){
   const ring=mesh(mark,new T.RingGeometry(.219,.239,54),mat(0xfff5cf,{basic:true,transparent:true,opacity:.9,side:T.DoubleSide}))
   ring.rotation.x=-Math.PI/2;ring.castShadow=false
   mark.visible=false
-  const state={talk:0,phrase:null,chat:false,drag:null,gaze:0,pitch:0,mark:0,quality:initial.quality!==false}
+  const state={talk:0,phrase:null,drag:null,gaze:0,pitch:0,mark:0,quality:initial.quality!==false}
   let fx,clock=-1,lastLook=0,lastPitch=0,elapsed=0,lastTurn=0
   function resize(){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -181,7 +181,7 @@ export async function createStage(canvas,initial={}){
     if(Math.floor(elapsed/5)!==clock){room.tick(new Date());clock=Math.floor(elapsed/5)}
     const {x,y,z,yaw,pose,nap,sit,age}=life
     const {drag}=state
-    if(!drag)rig.frame(life,dt,state.chat)
+    if(!drag)rig.frame(life,dt)
     const action=drag?'drag':pose
     const lookEnabled=!life.motion&&!drag&&!nap&&['drink','sofa','play','stand','upstairs','downstairs','cube'].includes(action)
     lastLook=mix(lastLook,lookEnabled?state.gaze:0,1-Math.exp(-dt*6.65))
