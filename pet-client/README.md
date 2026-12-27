@@ -39,8 +39,8 @@
 ```powershell
 npm install --prefix ../loft-deps --ignore-scripts --no-save --no-audit --no-fund three@0.180.0 esbuild@0.25.11
 node scripts/build-loft.mjs ../loft-deps
-# 仅在重新封装角色时运行，输入 PekolandBBQ v1.0.2 的女仆装文件。
-node scripts/build-maid.mjs <大肥鱼.glb>
+# 仅在重新封装已核对的本地精修版时运行。源文件和校验值见 loft-art.md。
+node scripts/build-maid.mjs ./Whale.glb
 ```
 
 `loft-state.cjs` 列出部署文件。更改文件名时同步检查客户端生成、更新及打包。内嵌的角色、改编动作与场景适用 CC BY-NC-SA 4.0，详见模块的第三方声明。

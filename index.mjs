@@ -43,7 +43,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.18',
+  version: '1.1.0-enhanced.19',
   api: 1,
   description: '支持随 DSH 启停、文字聊天和全局热键语音对讲。右键「回小屋」进入本机三维小屋，可安排活动、切换日夜，与桌宠共用对话和记忆。',
 

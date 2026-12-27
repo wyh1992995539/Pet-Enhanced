@@ -180,7 +180,7 @@ export async function createStage(canvas,initial={}){
     state.talk=Math.max(0,state.talk-dt)
     if(!state.talk)state.phrase=null
     const speech=state.phrase?speechAt(state.phrase,state.phrase.duration-state.talk):undefined
-    const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:Math.round(lastLook*9),talk:state.talk>0,speech}
+    const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:lastLook*9,talk:state.talk>0,speech}
     pet.pose(action,drag?elapsed:age,extra)
     if(drag)pet.root.position.copy(drag.pt)
     else pet.root.position.set(x,y,z)

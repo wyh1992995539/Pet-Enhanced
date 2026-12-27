@@ -98,15 +98,16 @@ export function createCamera(areas){
       const preset=motion?.kind==='walk'?null:front[subject]
       a=preset?.[0]??(motion?.kind==='walk'?.195:life.current.yaw+.18)
       t=preset?.[1]??(motion?.kind==='walk'?.384:.214)
-      r=(close?2.18:preset?3.55:3.879)*Math.sqrt(wide)
-      tx=x;ty=y+(close?.879:.695);tz=z+.036
+      r=(close&&subject!=='wardrobe'?2.046:close?2.18:preset?3.55:3.879)*Math.sqrt(wide)
+      // 坐姿骨架比站立时低。近景沿入座进度落到眼睛附近，给头饰和手里的道具留空间。
+      const portraitY=subject==='wardrobe'?.879:.801-.175*(life.sit??0)
+      tx=x;ty=y+(close?portraitY:.695);tz=z+.036
       if(motion?.kind==='collect'){
         const reach=1-smooth(y/.321)
         a+=.392*reach;t+=.048*reach;tz+=.069*reach
       }
       if(subject==='dine'||subject==='desk')ty+=.048
       if(subject==='kitchen')ty+=.036
-      if(close&&subject==='bedphone')ty-=.101
       if(subject==='wardrobe'){tx+=.34;tz+=.065;ty+=.141}
       if(nap>0){ty=mix(ty,base+1.156,nap);tz=mix(tz,-2.293,nap)}
       if(motion?.kind==='walk'){

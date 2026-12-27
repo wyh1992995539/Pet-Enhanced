@@ -9,6 +9,7 @@ import { Life } from '../pet-client/loft-life.mjs'
 import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime } from '../pet-client/loft-stride.mjs'
 import { commandIn,speechBeats,speechAt } from '../pet-client/loft-dialog.mjs'
 import { eyelids } from '../pet-client/loft-face.mjs'
+import {follow,glance,hinges} from '../pet-client/loft-flow.mjs'
 import loft from '../pet-client/loft-state.cjs'
 
 const names=Object.keys(known)
@@ -30,17 +31,62 @@ test('3D 小屋离线模板及资源完整，前端不能读取本地凭据',()=
   }
   assert.match(readFileSync(new URL('loft-engine.mjs',client),'utf8').slice(0,1600),/MIT License/)
 })
-test('内嵌女仆装模型为已核对的发布文件，骨骼与坐姿变形匹配且资源全部内置',async()=>{
+test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整，所需资源全部内置',async()=>{
   const {default:parts}=await import('../pet-client/loft-maid-data.mjs')
   const raw=gunzipSync(Buffer.from(parts.join(''),'base64'))
-  assert.equal(createHash('sha256').update(raw).digest('hex'),'54f8e2b295f8a0998ae42ff8b1a1e13632ec24f715d1aba284461570eb1634ab')
+  assert.equal(createHash('sha256').update(raw).digest('hex'),'66d7b1920dd4e96448de445bcb852f856ce799e0b7feb63760a6107285dc221c')
   assert.equal(raw.toString('ascii',0,4),'glTF')
-  const {images,buffers,nodes,meshes,animations}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
+  const {images,buffers,nodes,meshes,animations,skins,extras:{driver}}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
   assert.ok([...images,...buffers].every(o=>!o.uri))
   assert.equal(animations.length,16)
   for(const name of ['idle','walk','sleep','bench'])assert.ok(animations.some(a=>a.name===name))
-  assert.deepEqual([1,2,3,88,102,163,178].map(i=>nodes[i].name),['Body','Head','WhaleFace','ArmL','ArmR','LegL','LegR'])
-  for(const i of [123,124,128,131,132])assert.ok(meshes[nodes[i].mesh].primitives[0].targets[0].POSITION!=null)
+  assert.equal(driver.length,nodes.length)
+  assert.equal(new Set(driver).size,driver.length)
+  const bone=i=>nodes[driver.indexOf(i)],named=s=>nodes.find(o=>o.name===s)
+  assert.deepEqual([1,2,88,102,163,178].map(i=>bone(i).name),['Body','Head','ArmL','ArmR','LegL','LegR'])
+  assert.equal(named('WhaleFace'),undefined)
+  for(const i of [123,124,128,131,132])assert.ok(meshes[bone(i).mesh].primitives[0].targets[0].POSITION!=null)
+  for(const name of ['Ribbons','Buckles','Piping'])assert.equal(meshes[named(name).mesh].primitives[0].targets.length,2)
+  for(const [name,keys] of Object.entries({Eyes:['Blink','Joy','Glance','Doze1','Doze2','Doze3','Glee1','Glee2','Glee3'],
+    Lashes:['Blink','Joy'],Brows:['Joy'],Voice:['Open','Round','Smile']})){
+    const o=named(name),mesh=meshes[o.mesh]
+    assert.deepEqual(mesh.extras.targetNames,keys)
+    assert.equal(mesh.primitives[0].targets.length,keys.length)
+    assert.equal(mesh.primitives[0].attributes.TEXCOORD_0,undefined)
+    assert.ok(mesh.primitives[0].attributes.COLOR_0!=null)
+    assert.ok(animations.every(anim=>anim.channels.some(c=>nodes[c.target.node]===o&&c.target.path==='weights')))
+  }
+  for(const name of ['Crest','Mantle','Cascade','Tide_L','Tide_R','Caudal','Mary_L','Mary_R'])assert.ok(named(name))
+  assert.equal(skins[named('Caudal').skin].joints.length,2)
+  for(const key of hinges){
+    const hinge=named('Hinge_'+key)
+    assert.ok(hinge)
+    for(const path of ['rotation','scale'])assert.ok(animations.every(a=>a.channels.some(c=>nodes[c.target.node]===hinge&&c.target.path===path)))
+  }
+})
+
+test('头饰、发束和尾鳍在动作循环处连续，拖动时间轴可重复采样',()=>{
+  function sample(time,cycle,pose){
+    const result=new Map()
+    follow({time,cycle,settle:1,...pose},(key,...values)=>{
+      assert.ok(values.every(Number.isFinite),key)
+      assert.ok(values.slice(3).every(x=>x>0),key)
+      result.set(key,values)
+    })
+    assert.deepEqual([...result.keys()].sort(),[...hinges].sort())
+    return [...result.values()].flat()
+  }
+  for(const pose of [{},{walk:1},{nap:1},{sit:.7,greet:.9},{air:1},{crouch:.92},{brace:1,drag:1}]){
+    const start=sample(0,4.25,pose)
+    const middle=sample(1.25,4.25,pose)
+    assert.notDeepEqual(start,middle)
+    assert.deepEqual(sample(4.25,4.25,pose),start)
+    assert.deepEqual(sample(1.25,4.25,pose),middle)
+  }
+  const aims=Array.from({length:150},(_,i)=>glance(i/30,5))
+  assert.ok(Math.min(...aims)<-.5&&Math.max(...aims)>.7)
+  assert.equal(glance(0,5),glance(5,5))
+  assert.equal(glance(2,5,2.2),2.2)
 })
 
 test('所有动作有唯一合法落点，楼梯、家具、墙体不能作为普通地板',()=>{

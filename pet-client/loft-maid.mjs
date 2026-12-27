@@ -1,6 +1,7 @@
 // PekolandBBQ 大肥鱼 v1.0.2 · 模型与动作 CC BY-NC-SA 4.0，署名详见 THIRD-PARTY-NOTICES.md。
 import {T,v,group,ball} from './loft-forms.mjs'
 import {createPet,seated} from './loft-pet.mjs'
+import {follow,hinges,phase,glance} from './loft-flow.mjs'
 import {expression} from './loft-expression.mjs'
 import encoded from './loft-maid-data.mjs'
 
@@ -31,7 +32,7 @@ export async function createMaid(){
   const {scene,animations,parser}=await decode(),n=[]
   scene.traverse(o=>{
     const i=parser.associations.get(o)?.nodes
-    if(i!=null)n[i]=o
+    if(i!=null)n[parser.json.extras.driver[i]]=o
     if(o.isMesh){
       o.castShadow=true
       if(o.isSkinnedMesh)o.frustumCulled=false
@@ -42,21 +43,28 @@ export async function createMaid(){
   const unit=1.346,body=n[1],face=n[2]
   pelvis.add(scene)
   scene.scale.setScalar(unit)
-  // 原作的发束、裙摆变形、鳍耳和尾鳍按姿势混合。手脚、头部由小屋接触点控制。
+  // 基础骨架负责接触，衣料使用原动作混合。发束、呆毛、鳍耳和鲸尾各有局部转轴。
+  const joints=Object.fromEntries(hinges.map(k=>[k,scene.getObjectByName('Hinge_'+k)]))
+  const apply=(key,x,y,z,sx=1,sy=1,sz=1)=>{
+    const obj=joints[key]
+    obj.rotation.set(x,y,z)
+    obj.scale.set(sx,sy,sz)
+  }
   const mixer=new T.AnimationMixer(scene)
   const secondary=['idle','walk','bench','sleep'].map(name=>{
     const clip=animations.find(c=>c.name===name)
-    const tracks=clip.tracks.filter(t=>/^(BackWaves|RearLock|SideWaves|SideMantlePivot|FaceCurlPivot|OuterForkPivot|RearWavePivot|OuterLoopPivot|LowerCurlPivot|FinBase|Ahoge|WhaleTail|TailBend|Flukes|Fluke|Petticoat|坐姿衬裙)/.test(t.name)||t.name.endsWith('.morphTargetInfluences'))
+    const tracks=clip.tracks.filter(t=>/^(Petticoat|坐姿衬裙)/.test(t.name)||
+      (t.name.endsWith('.morphTargetInfluences')&&!/^(Eyes|Lashes|Voice|Brows)\./.test(t.name)))
     const act=mixer.clipAction(new T.AnimationClip(name,clip.duration,tracks)).play()
     act.paused=true
     return act
   })
-  const emote=expression(n)
-  for(const i of [5,6,7,8])n[i].visible=false
+  const emote=expression(scene)
   // 按沙发深度重塑坐姿下摆，保留原来的站姿和褶皱。在膝盖处收住，鞋尖可以自然摆动。
   const adjusted=new Set()
-  for(const i of [123,124,128,131,132]){
-    const geo=n[i].geometry,attr=geo.morphAttributes.position[0]
+  const drapery=[...[123,124,128,131,132].map(i=>n[i]),...['Buckles','Ribbons','Piping'].map(k=>scene.getObjectByName(k))]
+  for(const panel of drapery){
+    const geo=panel.geometry,attr=geo.morphAttributes.position[0]
     if(adjusted.has(attr))continue
     adjusted.add(attr)
     const base=geo.attributes.position
@@ -98,7 +106,9 @@ export async function createMaid(){
         pivot.add(scene)
         scene.scale.setScalar(1)
         pelvis.visible=false
-        n[125].visible=n[127].visible=n[85].visible=n[161].visible=true
+        n[125].visible=true;n[127].visible=false
+        // 上游动画没有给换装脚踝打关键帧。清除上一段拖动或坐姿留下的局部转角。
+        for(const i of [166,181])n[i].quaternion.identity()
         fingers.flat().forEach(o=>o.visible=false)
       }
       const clip=animations.find(c=>c.name===name)
@@ -107,11 +117,7 @@ export async function createMaid(){
     }
     sample.time=time
     source.update(0)
-    // 仅采样原作表情轨，继续使用高分辨率脸部和闭眼处理。
-    const smiling=n[5].scale.x>.5||n[8].scale.x>.5
-    const closed=smiling||n[6].scale.x>.5||n[7].scale.x>.5
-    n[3].scale.setScalar(1)
-    emote({lid:closed?0:1,mouth:smiling?2:0,smile:smiling})
+    // 形态键与发饰转轴已随原动作烘焙到 GLB，逐帧预览直接取样。
     return face
   }
   function pose(action='stand',t=0,state={}){
@@ -128,14 +134,15 @@ export async function createMaid(){
     const weights=[(1-walk)*(1-sit)*(1-nap),walk*(1-sit)*(1-nap),sit*(1-nap),nap]
     secondary.forEach((act,i)=>{
       const duration=act.getClip().duration
-      const time=i===1&&state.step!=null?duration*state.step/(14*Math.PI):clock
+      const time=state.cycle>0?duration*t/state.cycle:i===1&&state.step!=null?duration*state.step/(14*Math.PI):clock
       act.time=(time%duration+duration)%duration
       act.setEffectiveWeight(weights[i])
     })
     mixer.update(0)
     n[125].visible=sit<.994;n[127].visible=false
-    n[85].visible=nap<.52
-    n[161].visible=nap<.52
+    follow({settle:1,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
+      air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,
+      greet:action==='wave'?1:(state.greeting??+!!state.greet),voice:+!!state.talk},apply)
     body.position.copy(chest.position).multiplyScalar(1/unit)
     body.position.add(delta.set(0,.044,0).applyQuaternion(chest.quaternion))
     body.quaternion.copy(chest.quaternion)
@@ -143,7 +150,9 @@ export async function createMaid(){
     face.position.y-=.044*unit
     face.position.divide(armSize)
     face.quaternion.copy(neck.quaternion)
-    emote(pet.faceState)
+    const aim=state.eyes??0
+    const attentive=!nap&&!walk&&['stand','sofa','wave','wardrobe','balcony'].includes(action)
+    emote(pet.faceState,attentive?glance(clock,state.cycle,aim,state.talk):aim)
     for(const {s,arm,fore,palm:handPose} of arms){
       const i=s<0?88:102,upper=n[i],lower=n[i+1]
       upper.position.copy(arm.position)
@@ -153,8 +162,8 @@ export async function createMaid(){
       lower.quaternion.copy(fore.quaternion)
       upper.scale.setScalar(arm.scale.x*1.124)
       // 贴合肘与手心的目标点。分量缩放先换回肩膀局部，避免体型比例使手指离开杯壁。
-      relative.set(0,-.238,0).applyQuaternion(arm.quaternion).divide(armSize)
-      lower.position.copy(relative).applyQuaternion(deltaQ.copy(arm.quaternion).invert()).multiplyScalar(1/1.124)
+      relative.set(0,-.238*arm.scale.x,0).applyQuaternion(arm.quaternion).divide(armSize)
+      lower.position.copy(relative).applyQuaternion(deltaQ.copy(arm.quaternion).invert()).multiplyScalar(1/(1.124*arm.scale.x))
       const q=deltaQ.copy(arm.quaternion).multiply(fore.quaternion)
       const palm=relative.set(0,-.264,0).applyQuaternion(q).divide(armSize).applyQuaternion(q.invert()).multiplyScalar(1/1.124)
       lower.scale.setScalar(palm.length()/.168)
@@ -180,7 +189,7 @@ export async function createMaid(){
       n[i].scale.setScalar(1.56/unit)
       n[i+1].position.y=-.257/1.56
       n[i+1].quaternion.copy(shin.quaternion)
-      n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(3.12*clock)))
+      n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(phase(clock,state.cycle,3.12))))
       n[i+3].quaternion.copy(shoe.quaternion)
     }
   }

@@ -1,61 +1,52 @@
-import {T,smooth} from './loft-forms.mjs'
-
-// 同一张脸连续眨眼、咀嚼与说话。坐标用原图集正脸区域的双倍像素，便于手工标定眼角。
-// 复用睁眼材质，避免低分辨率的替换脸让发丝闪烁，也避免半闭眼贴图在睡眠时露出虹膜。
-const paint=`
-  vec2 p=(vMapUv-vec2(.506,0.))*vec2(3072.,1536.);
-  float y=640.-p.y, x=abs(p.x);
-  float a=(x-175.)/119.;
-  vec3 cream=vec3(.985,.827,.72);
-  vec3 ink=vec3(.049,.014,.022);
-  if(lids.x<.999 && x>46. && x<365. && y>112. && y<480.){
-    float inner=116.-38.*smoothstep(145.,244.,y)-10.*smoothstep(245.,319.,y);
-    float outer=238.+109.*smoothstep(124.,232.,y)-29.*smoothstep(260.,399.,y);
-    float mask=smoothstep(inner-14.,inner,x)*(1.-smoothstep(outer,outer+15.,x))
-       *smoothstep(119.,139.,y)*(1.-smoothstep(439.,474.,y));
-    float curve=mix(-36.,42.,lids.z);
-    float at=mix(329.+curve*(a*a-.62),153.+45.*a*a,lids.x);
-    float weight=(1.-smoothstep(at+6.,at+18.,y))*(1.-smoothstep(.73,1.,lids.x));
-    if(lids.x<.01)weight=1.;
-    vec3 skin=mix(cream,vec3(.96,.60,.53),smoothstep(342.,481.,y)*smoothstep(80.,213.,x));
-    outgoingLight=mix(outgoingLight,skin,mask*weight);
-    float stroke=(1.-smoothstep(11.,18.,abs(y-at)+a*a*9.))*(1.-smoothstep(.91,1.06,abs(a)));
-    stroke=max(stroke,(1.-smoothstep(3.,9.,abs(y-at+max(0.,a-.68)*60.)))*smoothstep(.56,.79,a)*(1.-smoothstep(.83,.96,a)));
-    outgoingLight=mix(outgoingLight,ink,stroke*(1.-smoothstep(.74,1.,lids.x)));
-  }
-  if(x<65. && y>451. && y<594.){
-    float t=p.x/34.;
-    float center=510.-14.*t*t;
-    float open=lids.y;
-    float d=length(vec2(t,(y-center)/(7.+open*38.)));
-    float mask=(1.-smoothstep(18.,33.,abs(y-510.)))*(1.-smoothstep(14.,28.,x));
-    outgoingLight=mix(outgoingLight,cream,mask*.97);
-    vec3 mouth=mix(vec3(.21,.035,.049),vec3(.98,.29,.31),smoothstep(0.,24.,y-center)*open);
-    outgoingLight=mix(outgoingLight,mouth,1.-smoothstep(.73,1.06,d));
-  }
-`
-
-export function expression(n){
-  // 拉平眼睛下方的突折，让下巴向前圆转，连同描边一起调整。
+// Blender 形态键控制眼睑、睫毛、瞳孔及口型。不同表情共用同一张曲面。
+import {clamp} from './loft-forms.mjs'
+export function expression(scene){
+  const channels=['Eyes','Lashes','Voice','Brows'].map(name=>{
+    const o=scene.getObjectByName(name)
+    if(!o?.morphTargetDictionary)throw Error('缺少表情曲面 '+name)
+    return [o.morphTargetInfluences,Object.entries(o.morphTargetDictionary)]
+  })
   const seen=new Set()
-  for(const i of [3,4,5,6,7,8]){
-    const geo=n[i].geometry
-    if(seen.has(geo))continue
-    seen.add(geo)
-    const pos=geo.attributes.position
-    for(let j=0;j<pos.count;j++){
-      const x=pos.getX(j),y=pos.getY(j),z=pos.getZ(j)
-      const lower=smooth((-y-.213)/.17),front=smooth((z+.025)/.244)
-      const boost=lower*front
-      pos.setXYZ(j,x*(1+boost*.067),y-.022*boost,z+boost*.089+.014*front*Math.exp(-(((y+.179)/.062)**2)))
+  scene.traverse(o=>{
+    const m=o.material
+    if(!m||seen.has(m)||!m.name.startsWith('Pearl_'))return
+    seen.add(m)
+    // 让角色接收小屋的光色，给阴影面保留足够的局部色，避免蓝色发丝在逆光中变灰。
+    const crisp=['Pearl_Ink','Pearl_Eye'].includes(m.name)
+    const silk=m.name==='Pearl_Hair'||m.name==='Pearl_Tail'
+    const fabric=m.name.startsWith('Pearl_Fabric')
+    const keep=crisp?'0.80':silk?'0.39':'0.45'
+    // 让发束沿切线方向形成细而柔和的暗边。轮廓来自真实法线，转头时光斑跟着发束走。
+    const edging=silk?`
+      float cosine = abs(dot(normal, normalize(vViewPosition)));
+      float edge = 1.0 - smoothstep(0.01, 0.39, cosine);
+      float rim = 1.0 - smoothstep(0.09, 0.46, abs(cosine - 0.40));
+      outgoingLight = mix(outgoingLight, outgoingLight * vec3(0.41,0.47,0.61),edge);
+      outgoingLight += diffuseColor.rgb*vec3(0.11,0.135,0.14)*rim*max(0.0,normal.y*0.61+0.29);
+    `:fabric?`
+      float pearl = smoothstep(0.50,0.90,min(diffuseColor.r,diffuseColor.g));
+      outgoingLight += vec3(0.005,0.055,0.082)*pearl;
+      float mark = smoothstep(0.56,0.88,diffuseColor.b) * (1.0 - smoothstep(0.21,0.58,diffuseColor.r));
+      outgoingLight = mix(outgoingLight,vec3(0.15,0.31,0.76),mark*0.55);
+    `:''
+    m.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',
+        'outgoingLight = mix(outgoingLight, diffuseColor.rgb, '+keep+');\n'+edging+'\n#include <opaque_fragment>')
     }
-    pos.needsUpdate=true
-    geo.computeVertexNormals()
+    m.customProgramCacheKey=()=>crisp?'pearl-ink':silk?'pearl-silk':fabric?'pearl-cloth':'pearl-satin'
+  })
+  return ({lid=1,mouth=0,smile=false},look=0)=>{
+    const close=1-clamp(lid)
+    const values={Joy:smile?close:0,Blink:smile?0:close,Glance:clamp(look/3,-1,1)*lid,
+      Open:mouth===1?.34:mouth===2?.87:0,Round:mouth===3?.94:0,Smile:smile?.86:mouth?.12:.29}
+    // 眼白、虹膜和高光按眼睑实际扫过的区域收进皮肤，眼线仍按完整轨迹移动。
+    const knots=[0,.32,.62,.84,1],names=smile?['','Glee1','Glee2','Glee3','Joy']:['','Doze1','Doze2','Doze3','Blink']
+    const segment=close<.32?0:close<.62?1:close<.84?2:3
+    const u=(close-knots[segment])/(knots[segment+1]-knots[segment])
+    const iris={Glance:values.Glance*lid,[names[segment]]:1-u,[names[segment+1]]:u}
+    for(const [weights,keys] of channels){
+      const state=weights===channels[0][0]?iris:values
+      for(const [label,i] of keys)weights[i]=state[label]??0
+    }
   }
-  const lids={value:new T.Vector3(1,0,0)}
-  n[3].material.onBeforeCompile=shader=>{
-    shader.uniforms.lids=lids
-    shader.fragmentShader='uniform vec3 lids;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',paint+'\n#include <opaque_fragment>')
-  }
-  return ({lid,mouth,smile})=>lids.value.set(lid,[0,.285,.64,1][mouth]??0,+smile)
 }
