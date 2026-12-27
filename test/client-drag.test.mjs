@@ -8,7 +8,7 @@ import { setImmediate as flush } from 'node:timers/promises'
 const main = new URL('../pet-client/main.js', import.meta.url)
 const require = createRequire(main)
 const run = new Function('require', '__dirname', 'process', 'Date', 'setTimeout', 'clearTimeout',
-  'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8') + '\nreturn cloudLayout')
+  'setInterval', 'clearInterval', 'fetch', readFileSync(main, 'utf8') + '\nreturn { cloudLayout, applyScale }')
 
 // 真实客户端通过 IPC、长轮询和虚拟时钟驱动。只模拟 Electron 边界，不读写用户数据。
 async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, config = {} } = {}) {
@@ -44,8 +44,8 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     stdin: Object.assign(new EventEmitter(), { write: line => commands.push(line) }),
   })
   const ipcMain = Object.assign(new EventEmitter(), { handle() {} })
-  const emit = (name, ...args) => ipcMain.emit('pet:' + name, {}, ...args)
-  let renderer, window
+  const emit = (name, ...args) => ipcMain.emit('pet:' + name, { sender: renderer }, ...args)
+  let renderer, window, zoom = 1
   const reportSpan = (left, right, sender = renderer, top) => ipcMain.emit('pet:span', { sender }, left, right, top)
   const electron = {
     ipcMain,
@@ -67,6 +67,8 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
         Object.assign(rect, { x, y: y + 264 - height, width, height })
       }
       webContents = Object.assign(new EventEmitter(), {
+        getZoomFactor: () => zoom,
+        setZoomFactor: factor => { zoom = factor },
         send: name => messages.push(name),
         executeJavaScript: async js => { scripts.push(js) },
       })
@@ -124,7 +126,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     if (ms === 400) sampleCursor = fn
     return {}
   }
-  const cloudLayout = run(load, 'app', proc, class extends Date { static now() { return now } },
+  const { cloudLayout, applyScale } = run(load, 'app', proc, class extends Date { static now() { return now } },
     schedule, task => timers.delete(task), interval, () => {}, fetch)
   await flush()
   emit('fit', 264)
@@ -136,7 +138,7 @@ async function client({ releaseLand = true, dpi = 1, x = 800, y = 400, bounds, c
     await flush()
   }
   return {
-    rect, cursor, scripts, messages, moves, emit, tick, reportSpan, cloudLayout, window, posts, events, commands,
+    rect, cursor, scripts, messages, moves, emit, tick, reportSpan, cloudLayout, applyScale, window, posts, events, commands,
     helperReady: async () => { helper.stdout.emit('data', 'READY'); await flush() },
     wander: () => events({ type: 'behavior', action: 'wander' }),
     stall: ms => { now += ms },
@@ -317,6 +319,68 @@ test('渲染页先上报点击、再结束拖动时，仅显式开启点击追�
     await flush()
     assert.equal(c.posts.some(p => p.kind === 'click'), expected)
     assert.ok(!c.posts.some(p => p.reason === 'busy'))
+  }
+})
+
+test('宽动画容纳默认包整帧，切换形象包和文字气泡保持舞台中心、脚底及云朵锚点', async () => {
+  for (const zoom of [.7, 1]) {
+    const { rect, emit, window, reportSpan, cloudLayout } = await client({ dpi: 1.5 })
+    window.webContents.setZoomFactor(zoom)
+    const start = { ...rect }
+    const center = start.x + 140 * zoom
+    const bottom = start.y + start.height
+    emit('fit', 316, 52, true)
+    const width = rect.width
+    // 待机首帧包围盒 [213,426) × [63,330)，深度思考的气泡伸至 [94,552)。
+    const k = 240 / 267
+    assert.ok(width / zoom >= 640 * k)
+    assert.ok(width / 2 > Math.max(319.5 - 94, 552 - 319.5) * k * zoom)
+    reportSpan(.5 - 100 * zoom / width, .5 + 100 * zoom / width)
+    for (const [h, padding] of [[368, 0], [316, 52]]) {
+      emit('fit', h, padding, true)
+      assert.equal(rect.width, width)
+      assert.equal(rect.x + width / 2, center)
+      assert.equal(rect.y + rect.height, bottom)
+      const { bounds } = cloudLayout('chat')
+      assert.equal(bounds.x + bounds.width / 2, center)
+    }
+    emit('fit', 264, 0, false)
+    assert.deepEqual(rect, start)
+  }
+})
+
+test('默认包随角色倍率缩放，透明区不会把人物推离原位', async () => {
+  const { rect, emit, applyScale } = await client()
+  emit('fit', 316, 52, true)
+  const { width, height, x, y } = rect
+  for (const scale of [.5, 1.25, 2, 1]) {
+    applyScale(scale)
+    assert.equal(rect.width, Math.round(width * scale))
+    assert.equal(rect.height, Math.round(height * scale))
+    assert.equal(rect.x + rect.width / 2, x + width / 2)
+    assert.equal(rect.y + rect.height, y + height)
+  }
+})
+
+test('拖动时暂缓换包，松手后宽动画的透明区仍能越过屏幕两侧', async () => {
+  const { rect, emit, cursor, reportSpan, tick } = await client({ releaseLand: false })
+  emit('drag-start')
+  emit('fit', 316, 52, true)
+  cursor.x += 50
+  tick(48)
+  assert.equal(rect.width, 280)
+  emit('drag-end', false)
+  const width = rect.width
+  assert.equal(rect.x + width / 2, cursor.x)
+  assert.ok(width > 280)
+  reportSpan(.5 - 100 / width, .5 + 100 / width)
+  for (const [x, center] of [[-2000, 100], [3000, 1820]]) {
+    emit('drag-start')
+    cursor.x = x
+    tick(48)
+    emit('drag-end', false)
+    assert.equal(rect.width, width)
+    assert.ok(Math.abs(rect.x + width / 2 - center) <= 1)
   }
 })
 

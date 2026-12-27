@@ -12,7 +12,7 @@ const files = [
   'index.mjs', 'local-transport.mjs', 'desktop-session.mjs', 'balance.mjs', 'chat-reactions.mjs', 'memory-sync.mjs', 'memory-facts.mjs', 'module.json',
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'PET_MODULE_API.md',
   ...['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js',
-    'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js',
+    'packmeta.js', 'behavior.js', 'chat.html', 'PetRound.woff2', 'voice-talk.html', 'voice-talk.js',
     'house.html', 'house.js', 'package.json', 'README.md', ...loftState.files].map(name => 'pet-client/' + name),
 ]
 const commit = git('rev-parse', 'HEAD').toString().trim()

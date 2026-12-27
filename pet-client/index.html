@@ -13,6 +13,8 @@
     position: absolute; left: 20px; bottom: 16px; width: 240px; height: 240px;
     cursor: grab; touch-action: none;
   }
+  /* 外扩的只是透明视口。按实际视口居中，页面单独缩放后左右仍有同样的空间。 */
+  #stage:where(.wide) { left: calc(50% - 120px); }
   #stage.dragging { cursor: grabbing; }
   /* 静态形象（没有任何动画素材时的兜底） */
   #pet {
@@ -41,19 +43,26 @@
      窗口高随内容伸缩：基础 264，默认包另留 52 透明空间，气泡按实高向上长（上限 430）。 */
   #bubble {
     position: absolute; left: 20px; bottom: 268px; width: 240px; box-sizing: border-box;
-    background: rgba(255, 255, 255, .97); border: 1px solid #bcd9ea; border-radius: 12px;
-    padding: 9px 12px; font-size: 12.5px; line-height: 1.55; color: #234;
-    box-shadow: 0 6px 18px rgba(30, 80, 120, .22); display: none; cursor: default;
+    --sage: #c3cec3; --line: #627369;
+    background: var(--sage); border: 2px solid var(--line); border-radius: 26px;
+    padding: 7px 16px; font-size: 12.5px; line-height: 1.5; color: #273c33;
+    box-shadow: 0 2px 3px #233b3026; display: none; cursor: default;
     word-break: break-word; transform-origin: 50% 100%;
   }
+  #bubble.whisper {
+    --sage: #4a5c96; --line: #2c3b69; color: #fafbff; text-align: center;
+    padding: 5px 11px; font-size: 14px; line-height: 21px; font-weight: 500;
+    min-width: 54px;
+  }
+  #bubble.whisper #bubbleText {
+    white-space: pre-wrap; text-wrap: balance;
+  }
+  #bubble.whisper .tag { display: none; }
   #bubble.show { display: block; animation: bubbleIn .14s ease-out; }
   @keyframes bubbleIn { from { opacity: 0; transform: translateY(5px) scale(.97); } to { opacity: 1; transform: none; } }
-  #bubble::after { /* 指向宠物头顶的小尾巴 */
-    content: ''; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px;
-    background: rgba(255, 255, 255, .97); border-right: 1px solid #bcd9ea; border-bottom: 1px solid #bcd9ea;
-    transform: translateX(-50%) rotate(45deg);
-  }
-  #bubble .tag { display: inline-block; font-size: 10px; color: #2a86c6; margin-bottom: 3px; }
+  #bubble .tail { position: absolute; left: 50%; bottom: -12px; width: 24px; height: 13px;
+    transform: translateX(-50%); fill: var(--sage); stroke: var(--line); stroke-width: 2; }
+  #bubble .tag { display: inline-block; font-size: 11px; font-weight: 600; color: #42594d; margin-bottom: 2px; }
   /* 长文本最多 6 行：窗口高 430，气泡区只有 ~154px，再高会顶出窗口被裁掉 */
   #bubbleText { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
   /* 大字模式（2026-11-07，余额气泡）：数字要看清，字号 17px、行数降到 4——字号变大后 4 行
@@ -63,7 +72,12 @@
 </style>
 </head>
 <body>
-  <div id="bubble"><div class="tag" id="bubbleTag">主动来找你</div><div id="bubbleText"></div></div>
+  <div id="bubble"><div class="tag" id="bubbleTag">主动来找你</div><div id="bubbleText"></div>
+    <svg class="tail" aria-hidden="true" viewBox="0 0 24 13">
+      <rect x="1" width="20" height="2.5" stroke="none"/>
+      <path d="M1 2Q5 5 3 10Q2 13 6 11Q16 8 21 2"/>
+    </svg>
+  </div>
   <div id="stage">
     <!-- 静态形象的**兜底**：只有素材表为空 / 全部素材加载失败时才出现（见 stopVideo）。
          正常情况下静止时显示的是「待机动画的末帧」= 鲸鱼娘本人，不是这个 emoji。
@@ -226,10 +240,15 @@
     }
     packAnims = next
     labelIds = new Map(Object.entries(p?.labels || {}).map(([id, label]) => [label, id]))
-    // 默认包最高的音符距画面顶部仅 6px。固定保留从脚底到素材上沿的空间，
-    // 不逐动作调整窗高；额外透明区不拦点击，也不限制向上拖动。
-    const headroom = labelIds.get('待机呼吸休闲') === 'anim-058' && next['anim-058'] ? 52 : 0
-    if (headroom !== topPadding) { topPadding = headroom; refitWindow() }
+    // 默认包的音符、思考气泡都画在视频里，超出待机人物轮廓。整包共用同一视口，
+    // 不随动作改大小，外侧视频和过渡帧仍穿透鼠标，拖动只看原舞台。
+    const wide = labelIds.get('待机呼吸休闲') === 'anim-058' && !!next['anim-058']
+    if (wide !== widePack) {
+      widePack = wide
+      stage.classList.toggle('wide', wide)
+      placeBubble()
+      refitWindow()
+    }
     coolDown = {} // 主进程重推素材表（重连/换包）：冷却全部清零，从干净状态开始
     failStreak = 0
     clearTimeout(recoveryTimer)
@@ -470,22 +489,22 @@
     if (purpose === 'pat' && (dragging || (currentAnim && currentKind !== 'idle'))) return null
     bubbleText.textContent = t
     bubbleTag.textContent = String(tag || '主动来找你')
+    bubble.classList.toggle('whisper', tag === '碎碎念')
     bubble.classList.add('show')
+    placeBubble()
     // 大字模式（2026-11-07）：余额等「要看清数字」的气泡用（CSS #bubble.big，字号 17px、4 行截断）；
     // 其余调用不传 big，行为不变。hide() 时一并移除，别让大字号漏给下一条普通气泡。
     bubble.classList.toggle('big', big === true)
     pet.className = 'mood-' + (mood || 'neutral')
     // 情绪画像 → 气泡辉光：冷暖色随 valence（正=暖金 / 负=冷蓝），强弱随 arousal（幅度+亮度）。
-    // 没带画像（老插件/非目的回合）就清掉，回到默认描边。
+    // 只给外缘加光，保持气泡与尾巴的描边一致。
     if (emo && typeof emo === 'object' && Number.isFinite(Number(emo.arousal))) {
       const val = Number.isFinite(Number(emo.valence)) ? Number(emo.valence) : 0
       const glow = Math.max(0, Math.min(1, Number(emo.arousal)))
       const hue = val >= 0 ? 45 : 205
-      bubble.style.boxShadow = `0 0 ${Math.round(8 + glow * 18)}px hsla(${hue},80%,60%,${(0.25 + glow * 0.35).toFixed(2)})`
-      bubble.style.borderColor = `hsla(${hue},70%,55%,${(0.35 + glow * 0.4).toFixed(2)})`
+      bubble.style.boxShadow = `0 0 ${Math.round(6 + glow * 10)}px hsla(${hue},58%,62%,${(0.18 + glow * 0.24).toFixed(2)})`
     } else {
       bubble.style.boxShadow = ''
-      bubble.style.borderColor = ''
     }
     clearTimeout(bubbleTimer)
     bubbleTimer = setTimeout(hide, Math.max(6500, (secs || 8) * 1000))
@@ -520,21 +539,37 @@
   // 窗口固定 430 高时，气泡区 ~166px 平时全透明却真占着屏幕（截图/共享/任务栏预览都露馅）。
   // 角色和气泡共用顶部空间，取所需的最大值。主进程按倍率换算并钉住底边。
   const REST_H = 16 + 240 + 8
-  let topPadding = 0
+  const topPadding = 52 // 默认包最高的音符距素材顶部只有 6px
+  let widePack = false
   const BUBBLE_MAX_H = 154 // 与 CSS 六行截断一致，防实测异常值顶爆上限（主进程还会再夹一次）
   function refitWindow() {
+    const padding = widePack ? topPadding : 0
     const bh = bubble.classList.contains('show') ? Math.min(BUBBLE_MAX_H, bubble.offsetHeight) : 0
-    const extra = Math.max(topPadding, bh ? 12 + bh + 8 : 0)
-    window.petBridge?.fitWindow(REST_H + extra, bh ? 0 : topPadding)
+    const extra = Math.max(padding, bh ? 12 + bh + 8 : 0)
+    window.petBridge?.fitWindow(REST_H + extra, bh ? 0 : padding, widePack)
   }
   // 贴边时可能有一部分透明窗体在屏幕外。只移动或收窄气泡，角色留在原处。
-  window.petBridge?.onBubbleArea?.((left, right) => {
-    const lo = Math.ceil(left * innerWidth) + 2
-    const hi = Math.floor(right * innerWidth) - 2
-    const width = Math.min(240, Math.max(1, hi - lo))
-    bubble.style.width = width + 'px'
-    bubble.style.left = Math.max(lo, Math.min(20, hi - width)) + 'px'
+  let bubbleLeft = 0, bubbleRight = 1
+  function placeBubble() {
+    const lo = Math.ceil(bubbleLeft * innerWidth) + 2
+    const hi = Math.floor(bubbleRight * innerWidth) - 2
+    const whisper = bubble.classList.contains('whisper')
+    const limit = Math.min(whisper ? 208 : 240, Math.max(1, hi - lo))
+    bubble.style.maxWidth = limit + 'px'
+    bubble.style.width = whisper ? 'max-content' : limit + 'px'
+    const width = whisper ? bubble.offsetWidth : limit
+    const left = stage.offsetLeft + (whisper ? (240 - width) / 2 : 0)
+    bubble.style.left = Math.max(lo, Math.min(left, hi - width)) + 'px'
+  }
+  function refreshBubble() {
+    placeBubble()
     if (bubble.classList.contains('show')) refitWindow()
+  }
+  window.addEventListener('resize', refreshBubble)
+  window.petBridge?.onBubbleArea?.((left, right) => {
+    bubbleLeft = left
+    bubbleRight = right
+    refreshBubble()
   })
 
   // ---------- 落地挤压（P3）：主进程甩抛落地回调 __squash(冲击速度) ----------

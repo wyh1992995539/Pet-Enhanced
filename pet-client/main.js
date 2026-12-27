@@ -175,8 +175,12 @@ function pushAnimRate() {
 }
 let lastWorkState = ''
 // 人物大小倍率（服务端 /config 的 scale，0.5~2.0）：整窗等比缩放 = setSize + setZoomFactor，
-// 布局（舞台/气泡/字体）随 zoom 一起缩，物理身体盒由 bodyBox 按窗口宽反推，天然对上。
+// 布局随 zoom 一起缩，物理身体盒看角色轮廓，不包含视频两侧的特效。
 const BASE_W = 280, BASE_H = 430 // createWindow 的原始窗口尺寸（缩放的基准；BASE_H 只是「气泡全开」的上限）
+// 默认包按待机身高放大后，整幅视频宽约 640 × 240 / 267 = 575px，另留少量解码、取整余量。
+const WIDE_W = 600
+let fitBaseW = BASE_W
+let requestedW = BASE_W // 换包发生在拖拽、飞行中时，和高度一起延后应用
 let curScale = 1
 // 当前「贴合内容」所需的基础高度（缩放前 px，由渲染页按气泡是否显示上报，见 pet:fit）。
 // applyScale 必须乘它、而不是 BASE_H：否则 /config 的 scale 一到达就把窗口按 430 重设，
@@ -212,7 +216,7 @@ function applyScale(s) {
   if (Math.abs(v - curScale) < 0.01) return
   curScale = v
   try {
-    setSizeDip(Math.round(BASE_W * v), Math.round(fitBaseH * v)) // 高度跟当前贴合值走，别按 430 撑回原样
+    setSizeDip(Math.round(fitBaseW * v), Math.round(fitBaseH * v), fitBaseW === WIDE_W && !drag && !thrower)
     win.webContents.setZoomFactor(v)
   } catch {}
 }
@@ -429,12 +433,19 @@ let thrower = null          // 抛掷循环定时器句柄（非空 = 正在飞�
 let sizeK = 1
 /** 按 DIP 意图设窗高宽：内部乘 sizeK。调用后读回真实尺寸比对，偏差 >2 就重新标定 sizeK
  *  （夹到 [1,4]）——运行时自标定，不赌 getSize 语义（dsf≠1 的 Windows 上实测可能是物理像素）。 */
-function setSizeDip(w, h) {
+function setSizeDip(w, h, keepCenter = false) {
   if (!win || win.isDestroyed()) return
   try {
     win.setResizable(true) // 创建时是 resizable:false，编程改尺寸前临时放开
-    win.setSize(Math.round(w * sizeK), Math.round(h * sizeK))
-    appliedHeight = h
+    if (keepCenter) {
+      // 缩放时两侧的透明区一起变宽或变窄，不能把角色推离原来的位置。
+      const [x, y] = win.getPosition()
+      const [oldW, oldH] = winSizeDip()
+      if (!setWinPos(x + Math.round((oldW - w) / 2), y + oldH - h, h)) return
+    } else {
+      win.setSize(Math.round(w * sizeK), Math.round(h * sizeK))
+      appliedHeight = h
+    }
     const read = win.getSize()
     if (read && read.length >= 2 && Math.abs(read[0] - Math.round(w * sizeK)) > 2) {
       sizeK = Math.min(4, Math.max(1, read[0] / Math.max(1, w)))
@@ -445,11 +456,11 @@ function setSizeDip(w, h) {
 }
 /** 读窗口尺寸并换算回「DIP 意图尺寸」（round 到整数）：所有 getSize 的消费点必须走这里。 */
 function winSizeDip() {
-  if (!win || win.isDestroyed()) return [BASE_W, fitBaseH]
+  if (!win || win.isDestroyed()) return [fitBaseW, fitBaseH]
   const s = win.getSize()
   const w = Math.round((s[0] || 0) / sizeK)
   const h = Math.round((s[1] || 0) / sizeK)
-  const expectedW = Math.round(BASE_W * curScale)
+  const expectedW = Math.round(fitBaseW * curScale)
   // 分数缩放下回读矩形向外取整。小误差不应改变下一帧的边界或脚底位置。
   return [Math.abs(w - expectedW) <= 2 ? expectedW : w, Math.abs(h - appliedHeight) <= 2 ? appliedHeight : h]
 }
@@ -499,7 +510,7 @@ function bodyBox(w, h) {
   const s = Math.min(2, Math.max(0.5, curScale)) // 权威倍率 = /config 的 scale，别再从窗口宽反推
   const bw = Math.round(BODY.width * s)
   const bh = Math.round(BODY.height * s)
-  const offX = Math.round(BODY.left * s)
+  const offX = fitBaseW === WIDE_W ? Math.round((w - bw) / 2) : Math.round(BODY.left * s)
   const offY = Math.round(BODY.bottom * s)
   const span = petSpan && visibleSpan(w)
   const width = span ? span.right - span.left : Math.min(bw, w)
@@ -520,7 +531,7 @@ function setWinPos(x, y, height = appliedHeight) {
   if (!win || win.isDestroyed()) return false
   // Windows 150% 下 Electron 45 的 setPosition 会沿用向外取整的上帧宽高，
   // 每次挪窗都可能再长 1 DIP，右边界因此向左退。用设计尺寸一次写入整个矩形。
-  const width = Math.round(BASE_W * curScale)
+  const width = Math.round(fitBaseW * curScale)
   try {
     win.setBounds({ x, y, width: Math.round(width * sizeK), height: Math.round(height * sizeK) })
     appliedHeight = height
@@ -561,9 +572,9 @@ setInterval(() => {
   const [wx, wy] = win.getPosition()
   const [w, h] = winSizeDip()
   // 尺寸正反馈自愈（2026-11-07 E2E 实测补）：fit 链路在平台语义漂移（sizeK 标定不及时）时可能
-  // 一层层把窗口撑爆。期望尺寸 = round(BASE_W*curScale) × round(fitBaseH*curScale)，任一边偏差
+  // 一层层把窗口撑爆。期望尺寸 = round(fitBaseW*curScale) × round(fitBaseH*curScale)，任一边偏差
   // 超过 max(40, 期望*0.25) 就直接 setSizeDip 拉回——防任何平台语义下把窗口撑爆。
-  const expW = Math.round(BASE_W * curScale)
+  const expW = Math.round(fitBaseW * curScale)
   const expH = Math.round(fitBaseH * curScale)
   const tolW = Math.max(40, expW * 0.25)
   const tolH = Math.max(40, expH * 0.25)
@@ -2005,20 +2016,31 @@ ipcMain.on('pet:hit', (_e, hit) => {
 // 现在渲染页按内容上报基础高度（气泡收起=264，气泡弹出=264+12+气泡实高+8，上限 430），
 // 主进程乘当前倍率后改窗高，**底边不动**（窗口向上长/向下缩，桌宠位置视觉不变）。
 // 渲染页报的是缩放前的 CSS px（zoomFactor 只缩内容），这里统一乘 curScale 换算成真实窗口像素。
-/** 按当前 fitBaseH/curScale 调整窗高（底边钉住）。force=true 供拖拽/飞行收尾后补贴。 */
+/** 贴合时固定脚底和舞台中心。force=true 供拖拽/飞行收尾后补贴。 */
 function applyFitWindow(force) {
   if (!win || win.isDestroyed()) return
   if (!force && (drag || thrower)) return // 拖拽/飞行中跳过（原因见 pet:fit 注释）
   const minH = Math.round(REST_H * curScale)  // 气泡收起：16(底距)+240(舞台)+8(顶距)
   const maxH = Math.round(BASE_H * curScale)   // 兜底上限：6 行长文本也放得下
   const h = Math.min(maxH, Math.max(minH, Math.round(fitBaseH * curScale))) // DIP 意图，setSizeDip 负责换算
-  const [, oldH] = winSizeDip()
-  if (h === oldH) return
+  const [oldW, oldH] = winSizeDip()
+  if (h === oldH && requestedW === fitBaseW) return
   const [x, y] = win.getPosition()
-  setWinPos(x, y + oldH - h, h)
+  const previousW = fitBaseW
+  let dx = 0
+  if (requestedW !== previousW) {
+    // 普通包的舞台固定在距左 20 CSS px 处，宽包居中。页面缩放可能独立于配置倍率。
+    const normalCenter = BASE_W / 2 * win.webContents.getZoomFactor()
+    const oldCenter = previousW === WIDE_W ? oldW / 2 : normalCenter
+    const newCenter = requestedW === WIDE_W ? Math.round(WIDE_W * curScale) / 2 : normalCenter
+    dx = Math.round(oldCenter - newCenter)
+    fitBaseW = requestedW
+  }
+  if (!setWinPos(x + dx, y + oldH - h, h)) fitBaseW = previousW
 }
-ipcMain.on('pet:fit', (_e, baseH, padding) => {
-  if (!win || win.isDestroyed()) return
+ipcMain.on('pet:fit', (e, baseH, padding, wide) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return
+  requestedW = wide === true ? WIDE_W : BASE_W
   // 记住「内容需要的基础高度」：applyScale 之后 /config 的 scale 变化时也按它算，别回到 430
   fitBaseH = Math.min(BASE_H, Math.max(REST_H, Math.round(Number(baseH)) || REST_H))
   topPadding = Math.max(0, Math.min(fitBaseH - REST_H, Math.round(Number(padding)) || 0))
@@ -2255,19 +2277,26 @@ function cloudLayout(mode) {
   const margin = 5
   const minX = area.x + margin, maxX = area.x + area.width - margin
   const minY = area.y + margin, maxY = area.y + area.height - margin
+  const whisper = mode === 'bubble' && cloudNote?.tag === '碎碎念'
   const [w, h] = mode === 'chat' ? [310, 214] : mode === 'voice' ? [276, 158]
+    : whisper ? (cloudNote.size || [128, 55])
     // 查询中、常规三行结果与错误提示用同一高度，避免分数缩放时反复调整窗口。
     : cloudNote?.tag === '余额' ? [210, 144 + Math.min(2, Math.max(0, cloudNote.text.split('\n').length - 3)) * 20]
     : [250, 144 + Math.min(66, Math.max(0, Math.ceil((cloudNote?.text.length || 0) / 10) - 2) * 22)]
-  const width = Math.min(w, maxX - minX)
-  const height = Math.min(h, maxY - minY)
+  let width = Math.min(w, maxX - minX)
+  let height = Math.min(h, maxY - minY)
   let x = mid - width / 2, y = head - height
   let above = true
   if (y < minY) {
     above = false
-    const leftX = px + left - width
+    // 碎碎念的尾巴转到侧边时，把预留的高度转到宽度上，保持正文换行不变。
+    const sideWidth = width + (whisper ? 10 : 0)
+    const leftX = px + left - sideWidth
     const rightX = px + right
-    if (leftX >= minX || rightX + width <= maxX) {
+    if (leftX >= minX || rightX + sideWidth <= maxX) {
+      width = sideWidth
+      // Windows 100% 时无框窗口最小高度为 56，单行气泡在透明余量内居中。
+      if (whisper) height = Math.min(Math.max(56, h - 10), maxY - minY)
       x = leftX >= minX ? leftX : rightX
       y = head + (py + ph - head - height) / 2
     } else y = py + ph
@@ -2388,6 +2417,17 @@ function showCloud() {
   w.loadFile(path.join(__dirname, 'chat.html')).catch(lost)
   return true
 }
+
+// 仅接受当前碎碎念窗口的实测正文大小。旧消息的迟到结果不能改变新对话或录音窗。
+ipcMain.on('pet:cloud:fit-whisper', (e, version, width, height) => {
+  if (!fromCloud(e) || !cloudReady || version !== cloudVersion || cloudMode() !== 'bubble' ||
+      cloudNote?.tag !== '碎碎念' || !Number.isFinite(width) || !Number.isFinite(height)) return
+  // 正文两边各 13、上下各 7，窗体四周各 5，另给指向角色的一侧留 10。
+  const w = Math.max(28, Math.min(182, Math.ceil(width))) + 36
+  const h = Math.max(21, Math.min(105, Math.ceil(height))) + 34
+  cloudNote.size = [w, h]
+  positionChatWin()
+})
 
 // 页面收齐首屏状态后再显示。被动提示不切走用户正在输入的应用。
 ipcMain.on('pet:cloud:paint', (e, version) => {
@@ -2948,7 +2988,7 @@ function showPetFromHouse(point) {
       if (point) {
         const [w, h] = winSizeDip()
         const area = screen.getDisplayNearestPoint(point).workArea
-        const x = Math.round(Math.min(Math.max(point.x - w / 2, area.x), area.x + area.width - w))
+        const x = clampPetX(point.x - w / 2, area.x, area.width, w)
         const y = Math.round(Math.min(Math.max(point.y - h / 2, area.y), area.y + area.height - h))
         setWinPos(x, y)
       }
@@ -2974,12 +3014,13 @@ async function houseCommandWhenReady(cmd, { timeoutMs = 8000 } = {}) {
 
 // ---------- 窗口 / 托盘 ----------
 function createWindow() {
+  fitBaseW = requestedW = BASE_W
   appliedHeight = BASE_H
   petSpan = null
   lastBubbleArea = ''
   win = new BrowserWindow({
     // 窗口 280×430：16(底距) + 240(1:1 素材) + 12(缝) + 154(气泡) + 8(顶距)
-    width: 280, height: 430,
+    width: BASE_W, height: BASE_H,
     transparent: true, frame: false, hasShadow: false,
     alwaysOnTop: true, skipTaskbar: true, resizable: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'preload.js') },

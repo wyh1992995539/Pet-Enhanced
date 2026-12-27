@@ -606,7 +606,7 @@ test('download()：把 pet-client 模板生成到数据目录 app/（含 physics
   const env = startModule()
   const r = await env.exports.download()
   assert.equal(r.ok, true)
-  for (const f of ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'README.md']) {
+  for (const f of ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'PetRound.woff2', 'README.md']) {
     assert.ok(existsSync(join(r.dir, f)), `${f} 已生成`)
   }
   const host = JSON.parse(readFileSync(join(dirname(r.dir), 'host.json'), 'utf8'))
@@ -714,6 +714,7 @@ test('autoRegenClient：升级后 app/ 未被手改 → 模块重启时自动重
   unlinkSync(join(app, 'package.json'))
   unlinkSync(join(app, 'desktop-link.cjs'))
   unlinkSync(join(app, 'life.js'))
+  unlinkSync(join(app, 'PetRound.woff2'))
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
   const st = env.exports.clientStatus()
   assert.equal(st.outdated, true, '升级后模板与凭据签名不一致 = outdated')
@@ -733,6 +734,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   const app = env.api.dataDir('app')
   unlinkSync(join(app, 'desktop-link.cjs'))
   unlinkSync(join(app, 'life.js'))
+  unlinkSync(join(app, 'PetRound.woff2'))
   for (const name of loftState.files) unlinkSync(join(app, name))
   writeFileSync(join(app, 'main.js'), '// 原版入口\n')
   writeFileSync(join(app, 'client-stamp.json'), JSON.stringify({ sig: appSig(app), at: 1 }))
@@ -742,6 +744,7 @@ test('autoRegenClient：从 1.1.0 升级时补齐桌宠联动文件，并保留�
   assert.equal(upgraded.exports.clientStatus().healthy, true)
   assert.deepEqual(readFileSync(join(app, 'desktop-link.cjs')), readFileSync(join(MODULE_DIR, 'pet-client', 'desktop-link.cjs')))
   assert.deepEqual(readFileSync(join(app, 'life.js')), readFileSync(join(MODULE_DIR, 'pet-client', 'life.js')))
+  assert.deepEqual(readFileSync(join(app, 'PetRound.woff2')), readFileSync(join(MODULE_DIR, 'pet-client', 'PetRound.woff2')))
   for (const name of loftState.files) assert.deepEqual(readFileSync(join(app, name)), readFileSync(join(MODULE_DIR, 'pet-client', name)))
   assert.equal(readFileSync(prefs, 'utf8'), '{"autoStart":false}')
 })

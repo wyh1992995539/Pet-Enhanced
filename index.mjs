@@ -973,7 +973,7 @@ export default {
     // 表现是「行为层整体不生效」而面板一切正常，极难发现。这里拿「模板签名」和「生成时记下的签名」
     // 对账：缺文件 / 内容不符 / 模板比生成物新，一律在 status 里明说，面板据此提示重新生成。
     // 只读对账，绝不自动覆盖用户手改过的 app/（生成走 installClient，由面板按钮触发）。
-    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'chat.html', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json', ...loftState.files]
+    const CLIENT_FILES = ['main.js', 'desktop-link.cjs', 'preload.js', 'index.html', 'physics.js', 'life.js', 'packmeta.js', 'behavior.js', 'chat.html', 'PetRound.woff2', 'voice-talk.html', 'voice-talk.js', 'house.html', 'house.js', 'package.json', ...loftState.files]
     const CLIENT_OPTIONAL = ['README.md'] // 只复制不校验：文档缺失不影响运行
     const CLIENT_STAMP = 'client-stamp.json' // 生成时写进 app/ 的签名凭据
     const fileHash = (p) => {

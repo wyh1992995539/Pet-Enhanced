@@ -1,5 +1,12 @@
 # 第三方声明
 
+## PetRound 字体（SIL Open Font License 1.1）
+
+`pet-client/PetRound.woff2` 从 [ChillType 的寒蝉全圆体 3.0](https://github.com/Warren2060/ChillRound) 提取常用简体字、语气词、标点和西文，转换格式并更名，用于文字聊天、语音对讲和碎碎念。保留了原字形和原作者信息，完整的[字体许可](https://github.com/Warren2060/ChillRound/blob/main/LICENSE)存放在字体的 name 表第 13 项中。字体单独按 SIL OFL 1.1 分发。
+
+© 2023 ChillType, with Reserved Font Name 'ChillRoundF' 'ChillRoundM'.
+Copyright (C) 2010 MOTOYA CO., LTD.
+
 ## dsh-pet —— 桌宠（代码，MIT）
 
 - 仓库：<https://github.com/PC2005-cloud/dsh-pet>

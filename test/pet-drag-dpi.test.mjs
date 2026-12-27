@@ -252,7 +252,7 @@ test('逃生网：30s 自愈带尺寸正反馈拉回（偏差超 max(40, 期望*
   assert.match(s, /const tolW = Math\.max\(40, expW \* 0\.25\)/, '宽阈值 max(40, 期望宽*0.25) 在位')
   assert.match(s, /const tolH = Math\.max\(40, expH \* 0\.25\)/, '高阈值 max(40, 期望高*0.25) 在位')
   assert.match(s, /Math\.abs\(w - expW\) > tolW \|\| Math\.abs\(h - expH\) > tolH.*setSizeDip\(expW, expH\)/s, '任一边超阈值 → 直接按期望尺寸 setSizeDip 拉回')
-  assert.match(s, /const expW = Math\.round\(BASE_W \* curScale\)/, '期望宽 = round(BASE_W*curScale)')
+  assert.match(s, /const expW = Math\.round\(fitBaseW \* curScale\)/, '按已应用的形象包宽度纠偏，保留两侧透明区')
   assert.match(s, /const expH = Math\.round\(fitBaseH \* curScale\)/, '期望高 = round(fitBaseH*curScale)')
 })
 

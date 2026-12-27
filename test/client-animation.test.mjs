@@ -23,7 +23,7 @@ const lifePack = {
 const enabled = { enabled: true, paused: false, hover: true }
 
 // 执行真实渲染脚本。只替代 DOM、时钟和解码器，媒体事件由各用例按顺序送达。
-function renderer(t, initialPack = pack) {
+function renderer(t, initialPack = pack, petBridge) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: new Date(2026, 0, 7, 9, 10).getTime() })
   const nodes = {}
   const getElementById = id => nodes[id] ??= Object.assign(new EventTarget(), {
@@ -32,6 +32,7 @@ function renderer(t, initialPack = pack) {
   })
   const video = getElementById('anim')
   const stage = getElementById('stage')
+  stage.offsetLeft = 20
   stage.getBoundingClientRect = () => ({ top: 12, left: 20, width: 240, height: 240 })
   Object.defineProperty(video, 'src', {
     get() { return this.currentSrc },
@@ -62,7 +63,7 @@ function renderer(t, initialPack = pack) {
     video.error = { code }
     signal('error')
   }
-  const api = new EventTarget()
+  const api = Object.assign(new EventTarget(), { petBridge })
   const context = createContext({
     window: api, document: Object.assign(new EventTarget(), { getElementById }),
     innerWidth: 280, innerHeight: 264, Date, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame() {},
@@ -76,8 +77,42 @@ function renderer(t, initialPack = pack) {
   api.__setPack(initialPack)
   playing()
   end()
-  return { api, video, info: api.__playAnimInfo, playing, end, fail, pointer }
+  return { api, video, info: api.__playAnimInfo, playing, end, fail, pointer, stage, bubble: nodes.bubble, context }
 }
+
+test('默认包保留思考气泡空间，切换动作不改窗宽，普通气泡跟随舞台和屏幕边界', t => {
+  const fits = []
+  let area
+  const { api, stage, bubble, context } = renderer(t, pack, {
+    fitWindow: (...args) => fits.push(args),
+    onBubbleArea: fn => { area = fn },
+  })
+  assert.deepEqual(fits.pop(), [264, 0, false])
+  api.__setPack({
+    labels: { 'anim-058': '待机呼吸休闲', 'anim-076': '深度思考碎碎念' },
+    anims: { 'anim-058': 'file:///rest.webm', 'anim-076': 'file:///think.webm' },
+    pools: { idle: ['anim-058'] },
+  })
+  assert.deepEqual(fits.pop(), [316, 52, true])
+  context.innerWidth = 600
+  stage.offsetLeft = 180
+  api.dispatchEvent(new Event('resize'))
+  assert.equal(bubble.style.left, '180px')
+  assert.equal(api.__playAnim('anim-076'), true)
+  assert.equal(fits.length, 0)
+  bubble.classList.contains = name => name === 'show'
+  bubble.offsetHeight = 80
+  area(.35, 1)
+  assert.equal(bubble.style.left, '212px')
+  assert.deepEqual(fits.pop(), [364, 0, true])
+  area(0, .65)
+  assert.equal(bubble.style.left, '148px')
+  bubble.classList.contains = () => false
+  stage.offsetLeft = 20
+  api.__setPack(pack)
+  assert.deepEqual(fits.pop(), [264, 0, false])
+  assert.equal(bubble.style.left, '20px')
+})
 
 test('自然待机按时段选片，播完先回呼吸立绘，再次空闲才继续', t => {
   const { api, info, end } = renderer(t, lifePack)
