@@ -1,15 +1,21 @@
+import { score } from './loft-emotion.mjs'
 import { createBubble } from './loft-bubble.mjs'
 import { directPlan,labels } from './loft-plan.mjs'
 export { commandIn } from './loft-plan.mjs'
 
 // 仅把短句转为数字节拍。按字和停顿控制嘴型，不在渲染状态保存原文。
-export function speechBeats(text,limit=7){
-  const beats=[]
-  let duration=0
+export function speechBeats(text,limit=7,houseFace){
+  const beats=[],clauses=[]
+  let duration=0,line='',from=0
   for(const ch of String(text).trim()){
     if(duration>limit-.26)break
+    line+=ch
     if(/[，,：:；;、。…？！!?\s.]/u.test(ch)){
       duration+=/[。…？！!?\n.]/u.test(ch)?.245:.128
+      if(/[，,；;。…？！!?\n.]/u.test(ch)){
+        if(line.trim())clauses.push([from,line])
+        from=duration;line=''
+      }
       continue
     }
     const round=/[哦喔唔我么说多好不无去屋鱼喝ouü]/iu.test(ch)
@@ -17,13 +23,15 @@ export function speechBeats(text,limit=7){
     beats.push([duration,span,round?3:beats.length%3===1?1:2])
     duration+=span
   }
-  return {duration:Math.min(limit,duration+.085),beats}
+  if(line.trim())clauses.push([from,line])
+  duration=Math.min(limit,duration+.085)
+  return {duration,beats,cues:score(clauses,duration,houseFace)}
 }
 // 音频只在对讲窗中播放。三维页根据播放器的实际时长缩放口型节拍，结束/取消时复位。
 export function fitSpeech(phrase,seconds){
   if(!phrase||!Number.isFinite(seconds)||seconds<=0||seconds>60||!phrase.duration)return phrase
   const ratio=seconds/phrase.duration
-  return {duration:seconds,beats:phrase.beats.map(([start,span,shape])=>[start*ratio,span*ratio,shape])}
+  return {...phrase,duration:seconds,beats:phrase.beats.map(([start,span,shape])=>[start*ratio,span*ratio,shape])}
 }
 export function speechAt(phrase,time){
   if(!phrase)return
@@ -73,27 +81,28 @@ export function conversation({stage,bridge,arrange,readState,onOpen,note}){
   }
   function clearWait(){
     clearTimeout(waitTimer)
+    if(!voiceActive)stage.emotions.listen()
     if(bubble.thinking)bubble.hide()
   }
-  function showSpeech(text,ms,voiced=false){
+  function showSpeech(text,ms,voiced=false,houseFace){
     if(!text)return
     clearWait()
     bubble.show(text,ms,voiced)
-    const phrase=speechBeats(text)
+    const phrase=speechBeats(text,7,houseFace)
     stage.state.phrase=phrase;stage.state.talk=phrase.duration
   }
-  function receive({text,messageId}={}){
+  function receive({text,messageId,houseFace}={}){
     // 本机请求返回和桌宠推送可能以任一顺序到达，同一句只播一次。
     if(!text||messageId&&seen.has(messageId))return
     if(messageId){
       seen.add(messageId)
       if(seen.size>128)seen.delete(seen.values().next().value)
     }
-    showSpeech(text)
+    showSpeech(text,undefined,false,houseFace)
   }
   function dismiss(){
     clearWait();bubble.hide();input.value='';close()
-    stage.state.talk=0;stage.state.phrase=null
+    stage.state.talk=0;stage.state.phrase=null;stage.emotions.reset()
   }
   function disable(){
     revision++;busy=false;beginActivity=null;seen.clear();dismiss()
@@ -123,7 +132,7 @@ export function conversation({stage,bridge,arrange,readState,onOpen,note}){
     }
     const request=revision,stamp=stage.life.revision
     busy=true;finishWriting();bubble.hide()
-    waitTimer=setTimeout(()=>{if(busy&&revision===request)bubble.wait()},420)
+    waitTimer=setTimeout(()=>{if(busy&&revision===request){bubble.wait();stage.emotions.listen('wait')}},420)
     let started=false
     const animate=plan=>{
       if(started||!plan||stamp!==stage.life.revision||request!==revision)return
@@ -165,6 +174,7 @@ export function conversation({stage,bridge,arrange,readState,onOpen,note}){
   },true)
   function voice(active,msg){
     voiceActive=active
+    stage.emotions.listen(!active?'':msg.state==='listening'?'hear':['thinking','sending'].includes(msg.state)?'wait':'')
     if(active)stage.life.attention()
     if(active&&msg.state==='speaking'&&voiceBeats){
       const phrase=fitSpeech(voiceBeats,msg.duration)
@@ -177,10 +187,10 @@ export function conversation({stage,bridge,arrange,readState,onOpen,note}){
     }
     updateEditor()
   }
-  function voiceReply({text}){
+  function voiceReply({text,houseFace}){
     if(text){
-      showSpeech(text,0,voiceActive)
-      voiceBeats=speechBeats(text,60)
+      showSpeech(text,0,voiceActive,houseFace)
+      voiceBeats=speechBeats(text,60,houseFace)
     }
   }
   updateEditor()

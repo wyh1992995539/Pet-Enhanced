@@ -44,7 +44,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.25',
+  version: '1.1.0-enhanced.26',
   api: 1,
   description: '支持随 DSH 启停、文字聊天和语音对讲。在三维小屋点「写字」，大肥鱼用随身气泡回答。可连续安排多个动作，沿用桌宠的人格和记忆。',
 
@@ -2980,13 +2980,21 @@ export default {
       const rest = !house && options.canEnter ? homeRequest(text) : null
       if (!house && rest === null) return null
       const subject = rest ?? text
+      // 短表情在本机执行。请求表情时不替换她正在做的事，也不让模型猜一个导航目标。
+      if (house && loftState.expressionRequest(text)) {
+        return { direct: null, enter: false, resolve: () => ({}),
+          hint: house.state === 'sleep' ? '你在睡觉，睡醒后才能做表情。只自然回应。'
+            : '小屋已收到这个表情请求。自然回应，不输出控制行，不另行安排活动。' }
+      }
       const direct = directPlan(subject)
       const allow = rest === '' || !!direct || canPlan(subject)
       const enter = !house && allow
+      const expressive = house && !direct
       return {
         direct, enter,
-        hint: allow ? planHint({ direct, enter, remaining: options.remaining, paused: options.paused === true })
-          : '这一轮只聊天，不要安排小屋活动或输出控制行。',
+        hint: (allow ? planHint({ direct, enter, remaining: options.remaining, paused: options.paused === true })
+          : '这一轮只聊天，不要安排小屋活动或输出 [小屋] 行。') + (expressive ? '\n' + loftState.faceHint : ''),
+        face: name => expressive && !focusOn() && api.config().enabled !== false ? loftState.faceSignal(name) : {},
         resolve(plan, final = true) {
           if (!allow || focusOn() || api.config().enabled === false) return {}
           const chosen = direct || (subject ? plan || (final && missedPlan(subject)) : null)
@@ -3128,12 +3136,12 @@ export default {
         // 回复下发：对话框开着 → 进消息流；途中窗被关 → 走碎碎念气泡（同一套气泡渲染）。绝不发 QQ。
         const winOpenNow = chatWin.open && Date.now() - chatWin.at <= CHAT_WIN_TTL_MS
         if (winOpenNow) {
-          const message = { text: reply, messageId, ...reaction?.finish(suggestion) }
+          const message = { text: reply, messageId, ...reaction?.finish(suggestion), ...planning?.face?.(suggestion) }
           emit('chat', { ...message, windowOpen: true })
           return { ok: true, ...message, viaWindow: true, ...action }
         }
         await dispatch({ text: reply.slice(0, 600), modality: 'text', purpose: 'whisper', via: 'pet', noFallback: true })
-        return { ok: true, text: reply, viaWindow: false, messageId, ...action }
+        return { ok: true, text: reply, viaWindow: false, messageId, ...action, ...planning?.face?.(suggestion) }
       } finally {
         petChatBusy = false
       }
@@ -3300,8 +3308,9 @@ export default {
       const r = await api.think(prompt, { title: '语音对讲', noTools: true, key: 'voiceTalk', timeoutMs: Math.max(1, deadline - Date.now()) })
       // 旧模型偶尔也会给语音附上备忘，绝不把备注念出来。
       const { body, plan } = splitHousePlan(r)
-      const reply = callSpoken(splitReaction(body).body.split(/(?:^|\n)\s*[【\[]\s*记\s*[】\]]/)[0])
-      return { reply, plan }
+      const cleaned = splitReaction(body)
+      const reply = callSpoken(cleaned.body.split(/(?:^|\n)\s*[【\[]\s*记\s*[】\]]/)[0])
+      return { reply, plan, suggestion: cleaned.suggestion }
     }
 
     // ---- 嘴：三档引擎（沿用旧通话实现细节）----
@@ -3495,7 +3504,7 @@ export default {
       const options = houseOptions(req, body)
       const house = options.local ? loftState.scene(body?.house) : null
       const ticket = house && typeof body?.ticket === 'string' && /^[a-f0-9]{32}$/.test(body.ticket) ? body.ticket : ''
-      let heard = '', reply = '', planning = null, plan = null
+      let heard = '', reply = '', planning = null, plan = null, suggestion = ''
       const actions = (final = true) => voiceShortcut(callSettings()).enabled ? planning?.resolve(plan, final) || {} : {}
       // 一轮只发一次提前通知。轮询不含录音、识别原文或答复，POST 结果作为丢包时的后备。
       let signalled = false
@@ -3528,6 +3537,7 @@ export default {
         const answer = await talkAwait(callThink(text, signal, deadline, session, house, planning), signal)
         reply = answer.reply
         plan = answer.plan
+        suggestion = answer.suggestion
         preview()
         ms.think = Date.now() - tThink
         if (!reply) return api.core.http.send(res, 200, talkFail('think-failed', '她一时没想好怎么答，再说一遍？', { heard: text, ms, ...actions() }))
@@ -3543,6 +3553,7 @@ export default {
           ok: true,
           heard: text,
           replyText: reply,
+          ...planning?.face?.(suggestion),
           ...actions(),
           audioB64: audio.bytes.toString('base64'),
           mime: audio.mime,
@@ -3558,7 +3569,7 @@ export default {
         const label = { asr: '语音识别', think: '生成回答', tts: '声音合成' }[stage]
         const failure = { asr: '没听清或识别失败，请检查语音输入后重试', think: '生成回答失败，请稍后再试', tts: '声音没合成出来，请检查语音引擎' }[stage]
         api.log.warn('语音对讲：' + label + (timeout ? '超时' : '失败'))
-        const partial = planning && heard ? { heard, ...(reply && { replyText: reply }), ...actions() } : {}
+        const partial = planning && heard ? { heard, ...(reply && { replyText: reply, ...planning.face?.(suggestion) }), ...actions() } : {}
         return api.core.http.send(res, 200, talkFail(stage + '-failed', timeout ? label + '超时，请稍后再试' : failure, { ms, ...partial }))
       } finally {
         clearTimeout(timer)

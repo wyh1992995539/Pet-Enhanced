@@ -7,6 +7,7 @@ import { createRoom } from './loft-room.mjs'
 import { createLightPass } from './loft-light.mjs'
 import { createCamera } from './loft-camera.mjs'
 import { Life } from './loft-life.mjs'
+import { createEmotions } from './loft-emotion.mjs'
 import { speechAt } from './loft-dialog.mjs'
 import { H, activity, stairs, teaSpot, puzzleSpot } from './loft-layout.mjs'
 import { walkable } from './loft-path.mjs'
@@ -89,7 +90,7 @@ export async function createStage(canvas,initial={}){
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap
   const scene=new T.Scene(),rig=createCamera(areas),{camera}=rig
   const model=createMaid(),room=createRoom(scene,renderer)
-  const pet=await model
+  const pet=await model,emotions=createEmotions()
   const life=new Life(initial)
   scene.add(pet.root)
   pet.root.scale.setScalar(PET_SCALE)
@@ -190,6 +191,7 @@ export async function createStage(canvas,initial={}){
     if(!state.talk)state.phrase=null
     const speech=state.phrase?speechAt(state.phrase,state.phrase.duration-state.talk):undefined
     const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:lastLook*9,talk:state.talk>0,speech}
+    extra.feeling=emotions.frame(dt,action,extra,state.phrase,state.talk,pet.faceState?.covered)
     const spin=drag||rig.faceToward==null?0:rig.faceToward-yaw
     lastTurn+=Math.atan2(Math.sin(spin-lastTurn),Math.cos(spin-lastTurn))*(dt?1-Math.exp(-dt*9):1)
     pet.root.rotation.y=drag?rig.yaw:yaw+lastTurn
@@ -220,6 +222,6 @@ export async function createStage(canvas,initial={}){
   function destroy(){
     fx?.dispose();room.dispose();renderer.dispose()
   }
-  return {renderer,scene,rig,pet,room,life,state,order,arrange,quality,resize,markAt,picking,frame,
+  return {renderer,scene,rig,pet,room,life,state,emotions,order,arrange,quality,resize,markAt,picking,frame,
     startGrab,moving,releaseGrab,steer,destroy,get elapsed(){return elapsed}}
 }

@@ -1,3 +1,4 @@
+const ns='http://www.w3.org/2000/svg'
 // 24 × 24 的本地线稿图标，离线运行不依赖字体或 CDN。
 const outlines={
   whale:'M18 11c.3-3.1 1.7-4.8 4.8-4.6.2 2.5-.6 4-2.5 4.9 1.5.9 2 2 1.8 3.4-1.5.2-2.8-.2-3.6-1.1C17 18 13.9 20 9 19.7 3.9 19.4 1.4 16.3 1.6 13c.2-3 2.8-5.4 6.9-5.2 4.4.2 6.2 3.9 9.5 3.2ZM2.1 14.6c3.7.8 5.8-.3 7-1.2M6.7 11.3h.1M8 4.9C7.1 3.3 5 3 4.3 3.4M10.2 5c.4-1.9 2-2.6 3.1-2.5',
@@ -35,10 +36,44 @@ const outlines={
   more:'M6.5 6h.1m10.8 0h.1m-11 12h.1m10.8 0h.1M6.5 12h.1m10.8 0h.1',
 }
 export function icon(el,key){
-  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg')
+  const svg=document.createElementNS(ns,'svg')
   const p=document.createElementNS(ns,'path')
   p.setAttribute('d',outlines[key]||outlines.home)
   if(key==='more')p.setAttribute('stroke-width','3.5')
   svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true')
   svg.append(p);el.replaceChildren(svg)
+}
+
+const eyes='M8 11v1.8M16 11v1.8',joy='M6.5 12q1.8-3 3.5 0m4 0q1.8-3 3.5 0'
+const smile='M9.5 15q2.5 2.8 5 0',round='M13.4 16a1.4 1.6 0 1 1-2.8 0 1.4 1.6 0 1 1 2.8 0Z'
+const expressions={
+  smile:[eyes,smile],
+  laugh:[joy,'M8.5 14.5h7q-.7 3.6-3.5 3.6t-3.5-3.6Z'],
+  wink:['M6.5 12.2 9.4 11 6.5 9.7M16 10.5v2.1',smile],
+  shy:['M7 11q1 2 2 .2m6 0q1 2 2-.2','M10.6 15.3q1.5 1.3 2.9 0','M5.3 15l1-1.5m.9 1.8 1-1.5m7.7 1.5 1-1.5m.9 1.5 1-1.5'],
+  love:['',smile,'M8.1 13.5 5.6 11C4.2 9 7 7.2 8.1 9.1 9.3 7.2 12 9 10.6 11ZM16 13.5 13.5 11C12 9 14.8 7.2 16 9.1 17.3 7.2 20 9 18.5 11Z'],
+  stars:['',smile,'M8 8l.8 2.4L11 11l-2.2.8L8 14l-.8-2.2L5 11l2.2-.6ZM16 8l.8 2.4L19 11l-2.2.8L16 14l-.8-2.2L13 11l2.2-.6Z'],
+  proud:['M6.5 11.5h3m5 0h3M8 12v.8m8-.8v.8','M10 15.7q3 .7 5-1.5'],
+  wonder:['M9.4 11a1.3 1.4 0 1 1-2.6 0 1.3 1.4 0 0 1 2.6 0Zm8 0a1.3 1.4 0 1 1-2.6 0 1.3 1.4 0 0 1 2.6 0Z',round],
+  curious:[eyes,round,'M16 7a3 3 0 1 1 4 2.4q-1 .4-1 1.5m0 2.1h.1'],
+  think:['M6 11.5h3m5-1.5 3-1.1M7 12v.7m8-1.9v1.3','M10.4 16q1-1.4 3-.8','M16 17.9l2.2-2.4q1.8-1.4 2 1l-1.8 3.1'],
+  sleepy:['M6.4 12q1.7 2 3.6 0m4 0q1.7 2 3.6 0',round,'M16.7 4h4l-4 4h4'],
+  puff:[eyes,'M9.3 15.2q1.4 2.3 2.7.2 1.3 2.1 2.7-.2','M5.6 14.5q-1.6 1.5.6 2.4m12.2-2.4q1.6 1.5-.6 2.4'],
+  angry:['M6 9.6l4 2.2m-2.2 0v1m10-3.2-4 2.2m2.2 0v1','M10 16.5q2-2 4 0'],
+  sad:['M6.5 10.8 9 9.2m8.5 1.6L15 9.2M8 12v.9m8-.9v.9','M10 16.3q2-2 4 0'],
+  tear:['M6.5 11q1.5 1.6 3-.9m5 0q1.5 2.5 3 .9','M10 16.5q2-2 4 0','M7 13.5q-2.5 3.4 0 3.4t0-3.4Zm10 0q-2.5 3.4 0 3.4t0-3.4Z'],
+  auto:[eyes,'M11 15.3h2'],
+}
+export function faceIcon(el,id){
+  const svg=document.createElementNS(ns,'svg')
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true')
+  const [eyes,mouth,mark]=expressions[id]
+  for(const [i,d] of ['M21.2 12.2c0 5.1-3.6 8.4-9.2 8.4s-9.2-3.3-9.2-8.4c0-5.7 4.2-8.5 9.2-8.5s9.2 2.8 9.2 8.5ZM11.6 3.5q.5-3.1 3.5-2',eyes+mouth,mark].entries()){
+    if(!d)continue
+    const path=document.createElementNS(ns,'path')
+    path.setAttribute('d',d)
+    if(i===2)path.setAttribute('stroke',({love:'#cd6271',stars:'#b87629',shy:'#d27c77',tear:'#3685b3'})[id]||'currentColor')
+    svg.append(path)
+  }
+  el.replaceChildren(svg)
 }

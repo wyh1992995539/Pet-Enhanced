@@ -35,18 +35,39 @@ export function expression(scene){
     }
     m.customProgramCacheKey=()=>crisp?'pearl-ink':silk?'pearl-silk':fabric?'pearl-cloth':'pearl-satin'
   })
-  return ({lid=1,mouth=0,smile=false},look=0)=>{
-    const close=1-clamp(lid)
-    const values={Joy:smile?close:0,Blink:smile?0:close,Glance:clamp(look/3,-1,1)*lid,
-      Open:mouth===1?.34:mouth===2?.87:0,Round:mouth===3?.94:0,Smile:smile?.86:mouth?.12:.042}
-    // 眼白、虹膜和高光按眼睑实际扫过的区域收进皮肤，眼线仍按完整轨迹移动。
-    const knots=[0,.32,.62,.84,1],names=smile?['','Glee1','Glee2','Glee3','Joy']:['','Doze1','Doze2','Doze3','Blink']
-    const segment=close<.32?0:close<.62?1:close<.84?2:3
-    const u=(close-knots[segment])/(knots[segment+1]-knots[segment])
-    const iris={Glance:values.Glance*lid,[names[segment]]:1-u,[names[segment+1]]:u}
+  return ({lid=1,mouth=0,smile=false,feeling:f,speaking,pulse=1},look=0)=>{
+    const close=1-clamp(lid)*(1-clamp(f?.close||0))
+    const joy=f?clamp(f.joy||0):+smile
+    const gaze=clamp(look/3+(f?.look||0),-1,1)
+    const eyes=eyeKeys(close,joy,gaze)
+    const open=mouth===1?.34:mouth===2?.87:0,round=mouth===3?.94:0
+    const v=speaking?.58+.42*pulse:1
+    const values={...eyes.line,Open:f&&!speaking?Math.max(open,f.open||0):open*v,
+      Round:f&&!speaking?f.round||0:round*v,Smile:f?clamp(.042+(f.grin||0)*.92):smile?.86:mouth?.12:.042}
+    if(f){
+      // 避免开口、圆唇和嘴角三者同时满权重，笑着说话仍能看清元音。
+      const size=Math.max(1,values.Open+values.Round)
+      values.Open/=size;values.Round/=size
+      values.Smile*=1-.63*(values.Open+values.Round)
+    }
     for(const [weights,keys] of channels){
-      const state=weights===channels[0][0]?iris:values
+      const state=weights===channels[0][0]?eyes.iris:values
       for(const [label,i] of keys)weights[i]=state[label]??0
     }
+    if(!f)return
+    const wink=clamp(f.wink||0)
+    const other=wink>0?eyeKeys(close+(1-close)*wink,joy+(1-joy)*wink,gaze):eyes
+    return {f,close,other,speaking}
   }
+}
+
+// 眼白、虹膜和高光沿原有的四段眼睑轨迹收进皮肤。笑眼与休息时的眼弧可以连续混合。
+const knots=[0,.32,.62,.84,1],doze=['','Doze1','Doze2','Doze3','Blink'],glee=['','Glee1','Glee2','Glee3','Joy']
+export function eyeKeys(close,joy,gaze){
+  const i=close<.32?0:close<.62?1:close<.84?2:3
+  const u=(close-knots[i])/(knots[i+1]-knots[i])
+  const iris={Glance:gaze*(1-close)**2}
+  if(i){iris[doze[i]]=(1-u)*(1-joy);iris[glee[i]]=(1-u)*joy}
+  iris[doze[i+1]]=u*(1-joy);iris[glee[i+1]]=u*joy
+  return {iris,line:{Blink:close*(1-joy),Joy:close*joy}}
 }

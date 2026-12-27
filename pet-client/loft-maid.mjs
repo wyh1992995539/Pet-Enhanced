@@ -3,6 +3,7 @@ import {T,v,group,ball} from './loft-forms.mjs'
 import {createPet,seated} from './loft-pet.mjs'
 import {follow,hinges,phase,glance} from './loft-flow.mjs'
 import {expression} from './loft-expression.mjs'
+import {features} from './loft-features.mjs'
 import {fitLocal} from './loft-wardrobe.mjs'
 import encoded from './loft-maid-data.mjs'
 
@@ -36,7 +37,7 @@ async function personalModel(){
   }catch{return null}
 }
 export async function createMaid(local){
-  let dress
+  let dress,detail
   const [base,model]=await Promise.all([decode(),local===undefined?personalModel():local])
   const {scene,animations,parser}=base,n=[]
   scene.traverse(o=>{
@@ -117,6 +118,7 @@ export async function createMaid(local){
     if(rawTail){joints.Caudal.quaternion.copy(rawTail);rawTail=null}
   }
   pet.preview=(name,time)=>{
+    detail?.()
     undoTail()
     if(sample?.getClip().name!==name){
       sample?.stop()
@@ -171,6 +173,14 @@ export async function createMaid(local){
     follow({settle:1,stair:state.stair,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
       air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,
       greet:action==='wave'?1:(state.greeting??+!!state.greet),voice:+!!state.talk},apply)
+    const f=pet.faceState.feeling
+    if(f){
+      const perk=(f.ear||0)*(1-nap)
+      const tilt=(f.wink||0)*.112-(f.arch||0)*.051
+      joints.Flippers_L.rotation.z-=perk+tilt
+      joints.Flippers_R.rotation.z+=perk-tilt
+      joints.Crest.rotation.z+=f.tuft||0
+    }
     // 尾柄先贴着坐垫转向侧面，再弯曲尾端。反过来会把尾尖甩进椅背。
     // 以连续的坐姿、卧姿权重驱动，避免到达座位的那一帧突然变形。
     const chair=sit*(1-(state.brace||0))
@@ -258,7 +268,7 @@ export async function createMaid(local){
     face.quaternion.copy(neck.quaternion)
     const aim=state.eyes??0
     const attentive=!nap&&!walk&&['stand','sofa','wave','wardrobe','balcony'].includes(action)
-    emote(pet.faceState,attentive?glance(clock,state.cycle,aim,state.talk):aim)
+    const frame=emote(pet.faceState,attentive?glance(clock,state.cycle,aim,state.talk):aim)
     for(const {s,arm,fore,palm:handPose} of arms){
       const i=s<0?88:102,upper=n[i],lower=n[i+1]
       upper.position.copy(arm.position)
@@ -300,6 +310,7 @@ export async function createMaid(local){
       n[i+3].quaternion.copy(shoe.quaternion)
     }
     dress?.(office?Math.min(1,chair+air):0)
+    detail?.(frame)
   }
   const deltaQ=new T.Quaternion(),turnPalm=[-1,1].map(s=>new T.Quaternion().setFromAxisAngle(v(0,0,1),Math.PI)
     .multiply(new T.Quaternion().setFromAxisAngle(vertical,s*Math.PI/2)))
@@ -314,5 +325,6 @@ export async function createMaid(local){
       return createMaid(null)
     }
   }
+  detail=features(scene,pet.surfaces)
   return pet
 }

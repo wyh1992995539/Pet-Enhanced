@@ -74,7 +74,7 @@ export function createBubble(stage){
   const prev=get('prevPage'),next=get('nextPage'),label=get('pageNumber')
   const {head}=stage.pet,{camera}=stage.rig
   const point=head.position.clone()
-  const controls=[...document.querySelectorAll('#floor,.toolbar,#itinerary,#voiceBar,#settings,#actions,.views,#dock,#talk,#mic,#compose,#toast')]
+  const controls=[...document.querySelectorAll('#floor,.toolbar,#itinerary,#voiceBar,#settings,#actions,#emote,#emotions,.views,#dock,#talk,#mic,#compose,#toast')]
   let dirty=true,reflow=false,boxes=[],w=0,h=0,side='',lastPoint=null
   let text='',parts=[],index=0,ttl=0,last=0,minimum=0,voiced=false
   const observer=new ResizeObserver(()=>{

@@ -66,6 +66,13 @@
       <button data-camera="portrait" data-icon="face" title="近看表情  3" aria-label="近看表情"></button>
       <button data-camera="top" data-icon="plan" title="俯视房间  4" aria-label="俯视房间"></button>
     </nav>
+    <button id="emote" type="button" class="glass" aria-controls="emotions" aria-label="表情" aria-expanded="false" aria-keyshortcuts="E" title="表情  E">
+      <span id="faceMark"></span>表情
+    </button>
+    <section id="emotions" class="glass card" hidden aria-label="表情">
+      <div><b>表情</b><button id="faceZoom" title="切换近景镜头">近看</button><button id="faceClose" data-icon="cancel" title="收起  Esc" aria-label="收起表情"></button></div>
+      <div id="expressionGrid" role="group" aria-label="选一个表情"></div>
+    </section>
     <section id="settings" class="glass card" hidden>
       <h2>小屋设置</h2>
       <label>光线<select id="lighting"><option value="day">白天</option><option value="night">夜晚</option><option value="clock">跟随本机时间</option></select></label>
@@ -76,7 +83,7 @@
         <dt>安排</dt><dd>试试「先吃饭，再去睡觉觉吧」</dd>
         <dt class="voiceHelp" hidden>对讲</dt><dd class="voiceHelp" hidden>点麦克风说话，再点一次发送</dd>
         <dt>镜头</dt><dd>拖动旋转，右键拖动平移，滚轮缩放</dd>
-        <dt>快捷键</dt><dd>1–4 切换镜头，H 隐藏操作栏，回车写字</dd>
+        <dt>快捷键</dt><dd>E 选表情，1–4 切换镜头，H 隐藏操作栏，回车写字</dd>
       </dl>
       <button id="switchClassic">打开原版小屋</button>
     </section>

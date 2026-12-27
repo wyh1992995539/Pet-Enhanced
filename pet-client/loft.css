@@ -213,3 +213,69 @@ dd {margin:0;color:#645954;line-height:1.7}
   #overlay:has(#compose:not([hidden])) .views {display:none}
   #speech {max-width:60vw}
 }
+
+/* 表情和相机操作各自独立，切换表情不改变跟随镜头和当前安排。 */
+#emote {
+  position:absolute;left:calc(var(--edge) + 174px);bottom:var(--edge);height:47px;
+  padding:0 15px 0 12px;border-radius:26px;font-weight:600;color:var(--accent);gap:6px;
+}
+#emote svg {width:24px;height:24px;stroke-width:1.57}
+#emote:hover,#emotions button:hover {background:#e5edf3}
+#emote[aria-expanded=true] {background:var(--accent);color:white}
+#emotions {
+  bottom:calc(var(--edge) + 61px);left:var(--edge);width:280px;z-index:4;border-radius:24px;
+  padding:12px;max-height:calc(100vh - 156px);overflow:auto;scrollbar-width:thin
+}
+#emotions>div:first-child {display:flex;align-items:center;gap:5px;padding:0 2px 8px 9px}
+#emotions b {font-size:15px;margin-right:auto}
+#emotions button {border-radius:14px;font-weight:600;font-size:12px}
+#faceZoom {color:var(--accent);background:#e5ecf3;padding:4px 11px}
+#faceClose {width:28px;height:28px}
+#faceClose svg {width:17px;height:17px}
+#expressionGrid {display:grid;grid-template-columns:repeat(4,1fr);gap:3px}
+#expressionGrid button {gap:3px;height:60px;flex-direction:column}
+#expressionGrid svg {width:28px;height:28px;stroke-width:1.4;color:var(--accent)}
+#expressionGrid button[aria-pressed=true] {background:#dce9f5;color:#214d79}
+#expressionGrid button[data-face=auto] svg {color:#517e73}
+#expressionGrid button[data-face=auto][aria-pressed=true] {color:#31655e;background:#dfede6}
+#overlay:has(#compose:not([hidden])) #emote {display:none}
+@media(max-width:1030px) {
+  #emote,#emotions {left:calc(var(--edge) + 60px)}
+  #emotions {width:245px}
+  #expressionGrid button {height:53px}
+  #expressionGrid svg {width:24px;height:24px}
+}
+@media(max-width:780px),(max-height:540px) {
+  #emotions {width:221px;padding:8px;max-height:calc(100vh - 145px)}
+  #expressionGrid {gap:1px}
+  #expressionGrid button {height:45px;font-size:11px;gap:1px}
+  #expressionGrid svg {width:22px;height:22px}
+  #emote {height:43px;padding:0 11px;font-size:13px}
+}
+@media(max-width:663px),(max-width:790px) and (max-height:535px){
+  #emote {left:var(--edge);bottom:calc(var(--edge) + 173px);padding:0;width:50px;height:51px;flex-direction:column;gap:0;font-size:10px;border-radius:20px}
+  #emotions {bottom:calc(var(--edge) + 66px)}
+  #emote svg {width:21px;height:21px}
+}
+@media(max-width:585px){
+  #emote {bottom:254px}
+}
+@media(max-width:790px) {
+  #emotions {left:50%;transform:translateX(-50%);width:min(405px,calc(100vw - 144px));bottom:calc(var(--edge) + 66px);padding:8px 10px;border-radius:19px}
+  #emotions>div:first-child {padding:0 0 4px 6px}
+  #emotions b {font-size:13px}
+  #expressionGrid {grid-template-columns:repeat(8,minmax(0,1fr));gap:1px}
+  #expressionGrid button {height:43px;font-size:11px;gap:1px}
+  #expressionGrid svg {width:22px;height:22px}
+}
+@media(max-width:495px) {
+  #expressionGrid {grid-template-columns:repeat(4,1fr)}
+  #emotions {width:min(220px,calc(100vw - 144px))}
+}
+@media(min-width:496px) and (max-width:790px) and (max-height:535px) {
+  #overlay:has(#emotions:not([hidden])) #dock {display:none}
+  #emotions {width:min(405px,calc(100vw - 234px));left:calc(var(--edge) + 60px);bottom:var(--edge);transform:none}
+}
+@media(min-width:496px) and (max-width:585px) and (max-height:535px) {
+  #emotions {width:calc(100vw - 181px)}
+}

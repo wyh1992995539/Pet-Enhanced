@@ -2648,7 +2648,9 @@ function voiceResult(turn, data) {
   if (!turn.room || !loft?.owns(turn.room) || !loftAccess().local) return
   if (data.houseMissed) voiceNotice('这次没有收到新安排，可以直接说「上楼睡觉」。')
   // 和语音对讲共享一次问答。仅在眼前的小屋显示，不再次发到 /chat。
-  if (data.replyText) loft.send({ type: 'voiceReply', text: String(data.replyText).slice(0, 500) })
+  const face = require('./loft-state.cjs').expressionRequest(data.heard)
+  if (face) loft.send({ type: 'expression', face })
+  if (data.replyText) loft.send({ type: 'voiceReply', text: String(data.replyText).slice(0, 500), ...require('./loft-state.cjs').faceData(data.houseFace) })
 }
 
 function setLocalVoice(enabled) {
@@ -2915,7 +2917,7 @@ function deliverReply(d) {
     receivedChat.add(id)
     if (receivedChat.size > 128) receivedChat.delete(receivedChat.values().next().value)
   }
-  if (loft?.send({ type: 'chat', text, messageId: id })) return
+  if (loft?.send({ type: 'chat', text, messageId: id, ...require('./loft-state.cjs').faceData(d.houseFace) })) return
   if (chatOpen || cloudNote?.collapsed) sendChat('__chatAppend', d.text, d.messageId)
   else showCloudNote(text, '悄悄话', 9, false, id)
   playChatReaction(d)

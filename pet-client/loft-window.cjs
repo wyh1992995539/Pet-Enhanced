@@ -1,7 +1,7 @@
 'use strict'
 const path=require('node:path')
 const {pathToFileURL}=require('node:url')
-const {scene}=require('./loft-state.cjs')
+const {scene,expressionRequest,faceData}=require('./loft-state.cjs')
 const {lstat,open:openFile}=require('node:fs/promises')
 const {createHash}=require('node:crypto')
 
@@ -32,7 +32,7 @@ async function wardrobe(dir){
 const offline=()=>({ok:false,reason:'disconnected'})
 const limit=(value,n=500)=>typeof value==='string'?value.slice(0,n):''
 const chatItem=item=>({
-  role:item?.role==='user'?'user':'pet',text:limit(item?.text,2800),messageId:limit(item?.messageId,128),
+  role:item?.role==='user'?'user':'pet',text:limit(item?.text,2800),messageId:limit(item?.messageId,128),...faceData(item?.houseFace),
 })
 // 仅传递有界的动作键和时长，网页再按完整白名单核对。主进程不转交任意对象。
 function planData(data){
@@ -162,7 +162,8 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
       if(!now.enabled||request!==revision)return {ok:false,reason:'disabled'}
       if(now.focus||now.voice)return {ok:false,reason:now.focus?'focus':'voice'}
       // 本机确认接单即开始动作。慢回复不能把人物拉回一条已过时的指令。
-      send({type:'accepted'})
+      const face=expressionRequest(text)
+      send({type:'accepted',...(face?{face}:{})})
       const result=await api.postAwait('/chat',{text,house})
       const after=getAccess()
       if(!after.local)return offline()

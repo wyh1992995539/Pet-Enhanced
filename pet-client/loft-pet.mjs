@@ -92,7 +92,7 @@ export function createPet(rigOnly=false) {
   const {pelvis,chest,skirt,tail,arms,legs}=rigOnly?controls(root):outfit(root)
   const neck=joint(chest,'颈',0,.543,.023)
   const head=joint(neck,'头',0,.568,.012)
-  const expression=rigOnly?((lid,mouth,smile)=>{expression.state={lid,mouth,smile}}):makeFace(head)
+  const expression=rigOnly?((lid,mouth,smile,_,extras)=>{expression.state={lid,mouth,smile,...extras}}):makeFace(head)
   const hair=rigOnly?null:makeHair(head)
   const props=dishes(chest)
   if(!rigOnly)batch(head)
@@ -153,6 +153,15 @@ export function createPet(rigOnly=false) {
     const attention=1-.86*tasting
     neck.rotation.set((rigOnly?-.058:-.048)+.018*breath+.04*walk-.245*nap+lean+nod+.092*cube*Math.sin(hold*Math.PI)+(state.pitch||0)*attention,
       (.049*sway(1.23)+(state.look||0))*attention+interest,.025*sway(1.81)+.064*greeting-.083*rock)
+    const feeling=state.feeling
+    const rest=1-smooth(nap/.38)
+    // 先转头再求双手。杯子、筷子靠近嘴时收住头部附加动作，侧移和楼梯上也不改变落脚。
+    if(feeling){
+      const free=rest*(1-smooth(tasting/.54))*(1-.81*walk)*(1-.82*crouch)*(1-.58*air)
+      neck.rotation.x+=(feeling.pitch||0)*free
+      neck.rotation.y+=(feeling.yaw||0)*free
+      neck.rotation.z+=(feeling.roll||0)*free
+    }
     // 唇中心取自实际口型曲面。先换算到手臂和道具使用的胸骨空间。
     const lips=(personal?v(-.0005,-.4302,.3072):rigOnly?v(0,-.4492,.258):v(0,-.414,.664)).applyQuaternion(head.quaternion).add(head.position).applyQuaternion(neck.quaternion).add(neck.position)
     if(!rigOnly){
@@ -169,7 +178,23 @@ export function createPet(rigOnly=false) {
     const closed=nap>.47||crouch>.862||(eat&&bite*hold>.83)||(drink&&sip*hold>.86)||action==='happy'
     const lid=closed?0:eyelids(duration?t:clock,duration)
     const mouth=nap>.42?0:speaking?voice:hello||action==='happy'?2:eat&&bite>.8?1:0
-    expression(lid,mouth,nap<.4 && (closed||hello||speaking),state.eyes||0)
+    if(feeling&&rigOnly){
+      const taste=smooth((tasting-.64)/.23)
+      const shield=Math.max(taste,smooth((crouch-.68)/.21),+(action==='happy'))
+      const f=rest&&{...feeling}
+      if(f){
+        if(rest<1)for(const k in f)f[k]*=rest
+        if(shield){
+          for(const k of ['wink','open','round','small','slant','lift','look','arch','wet','heart','star','cat','puff','smirk','quiver'])f[k]=(f[k]||0)*(1-shield)
+          f.joy=mix(f.joy||0,1,shield)
+          f.grin=mix(f.grin||0,.48,shield)
+          f.warm=Math.max(f.warm||0,taste*.35)
+        }
+      }
+      const blink=eyelids(duration?t:clock,duration,true)
+      const visible=mix(blink,1,smooth((feeling.wink||0)*2))*(1-shield)*(1-smooth((nap-.18)/.33))
+      expression(visible,mouth,false,0,{feeling:f||undefined,speaking,pulse:state.speech?.nod,covered:tasting>.42})
+    }else expression(lid,mouth,nap<.4 && (closed||hello||speaking),state.eyes||0)
     for(const {thigh,shin,shoe,s} of legs) {
       if(side){
         const k=s*side.lead

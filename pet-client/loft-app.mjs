@@ -1,4 +1,5 @@
-import { icon } from './loft-icons.mjs'
+import { faces } from './loft-emotion.mjs'
+import { icon,faceIcon } from './loft-icons.mjs'
 import { activity } from './loft-layout.mjs'
 import { conversation } from './loft-dialog.mjs'
 import { labels as activityLabels } from './loft-plan.mjs'
@@ -65,6 +66,8 @@ function controls(stage){
     if(!silent)note(mode==='day'?'白天':mode==='night'?'夜晚':'跟随本机时间')
   }
   function menus(active){
+    emotions.hidden=active!=='faces'
+    emote.setAttribute('aria-expanded',String(!emotions.hidden))
     extra.hidden=active!=='actions'
     settings.hidden=active!=='settings'
     get('options').setAttribute('aria-expanded',String(!settings.hidden))
@@ -98,6 +101,63 @@ function controls(stage){
     return ok
   }
   const chat=conversation({stage,bridge,arrange,readState,note,onOpen(){visible(true);menus();tag.hidden=true}})
+  const emotions=get('emotions'),emote=get('emote'),zoom=get('faceZoom')
+  const grid=get('expressionGrid'),choices=[]
+  let selected='',previousView='follow'
+  function showFace(key){
+    if(key!=='auto'&&(life.nap>.32||life.pose==='sleep')){
+      note('她睡着啦，等睡醒再试吧。')
+      return
+    }
+    if(!stage.emotions.play(key))return
+    life.attention(6)
+    if(innerWidth<496||innerHeight<410)menus()
+    updateFaces()
+  }
+  function updateFaces(){
+    if(!emotions.hidden){
+      const mode=rig.mode==='portrait'?'返回':'近看'
+      if(zoom.textContent!==mode)zoom.textContent=mode
+    }
+    const id=stage.emotions.manual
+    if(id===selected)return
+    selected=id
+    for(const b of choices)b.setAttribute('aria-pressed',String(b.dataset.face===id))
+    faceIcon(get('faceMark'),id==='auto'?'wink':id)
+  }
+  for(const {id,label} of faces){
+    const b=document.createElement('button'),i=document.createElement('span')
+    b.dataset.face=id
+    faceIcon(i,id);b.append(i,label)
+    b.title=id==='auto'?'恢复自然表情':label
+    b.onclick=()=>showFace(id)
+    grid.append(b);choices.push(b)
+  }
+  grid.onkeydown=e=>{
+    const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').length
+    const step={ArrowRight:1,ArrowLeft:-1,ArrowDown:columns,ArrowUp:-columns}[e.key]
+    if(!step)return
+    e.preventDefault()
+    choices[(choices.indexOf(e.target)+step+choices.length)%choices.length].focus()
+  }
+  function toggleFaces(fromKey=false){
+    const open=emotions.hidden
+    if(open){visible(true);chat.close();get('toast').hidden=true;tag.hidden=true}
+    menus(open?'faces':'')
+    if(open&&fromKey)choices[0].focus({preventScroll:true})
+    if(!open)emote.focus({preventScroll:true})
+  }
+  emote.onclick=e=>toggleFaces(e.detail===0)
+  get('faceClose').onclick=()=>toggleFaces()
+  zoom.onclick=()=>{
+    const near=rig.mode==='portrait'
+    if(!near)previousView=rig.mode
+    rig.reset(near?previousView:'portrait')
+    updateFaces()
+  }
+  document.addEventListener('pointerdown',e=>{
+    if(!emotions.hidden&&!emotions.contains(e.target)&&!emote.contains(e.target))menus()
+  },true)
   get('planStop').onclick=()=>arrange({mode:'stop'})
   get('planNext').onclick=()=>arrange({mode:'next'})
   get('planPause').onclick=()=>arrange({mode:life.sequence?.paused?'resume':'pause'})
@@ -192,7 +252,8 @@ function controls(stage){
     if(msg?.type==='plan'&&msg.stamp===life.revision)arrange(msg.plan)
     if(msg?.type==='focus')life.takeOver()
     if(msg?.type==='chat')chat.receive(msg)
-    if(msg?.type==='accepted')chat.accepted()
+    if(msg?.type==='accepted'&&!msg.face)chat.accepted()
+    if((msg?.type==='expression'||msg?.type==='accepted')&&msg.face)showFace(msg.face)
     if(msg?.type==='note'&&msg.text&&!chat.shown)chat.showSpeech(msg.text)
     if(msg?.type==='resume')chat.resume(msg.text)
     if(msg?.type==='open')chat.open()
@@ -204,7 +265,7 @@ function controls(stage){
   }
   const unsubscribe=bridge?.observe(message)
   function update(){
-    updatePlan()
+    updatePlan();updateFaces()
     if(voiceSince){
       const sec=Math.max(0,Math.floor((Date.now()-voiceSince)/1000))
       if(sec!==lastSecond){
@@ -230,7 +291,7 @@ function controls(stage){
     syncState()
     chat.update()
   }
-  return {menus,order,arrange,chat,visible,update,message,unsubscribe,light,auto,syncState}
+  return {menus,toggleFaces,order,arrange,chat,visible,update,message,unsubscribe,light,auto,syncState}
 }
 
 function pointers(stage,ui){
@@ -238,7 +299,7 @@ function pointers(stage,ui){
   let active=null,move=null,scroll=0
   canvas.oncontextmenu=e=>e.preventDefault()
   function hint(e,t){
-    tag.hidden=!t||!get('settings').hidden||!get('actions').hidden
+    tag.hidden=!t||!get('emotions').hidden||!get('settings').hidden||!get('actions').hidden
     if(tag.hidden)return
     tag.textContent=t
     tag.style.left=Math.max(5,Math.min(e.clientX+16,innerWidth-172))+'px'
@@ -283,7 +344,7 @@ function pointers(stage,ui){
       stage.releaseGrab(!outside)
       ui.syncState()
     }else if(!moved&&button===0&&hit){
-      if(hit.id==='pet')life.attention()
+      if(hit.id==='pet'){life.attention();stage.emotions.touch()}
       else if(hit.id==='floor'){
         const destination=life.go(...hit.point)
         if(destination){stage.markAt(...destination);ui.syncState()}
@@ -301,6 +362,7 @@ function pointers(stage,ui){
     const k=e.key.toLowerCase()
     if(k==='escape'){
       if(active)cancel()
+      else if(!get('emotions').hidden)ui.toggleFaces()
       else if(!get('actions').hidden||!get('settings').hidden)ui.menus()
       else if(ui.chat.shown)ui.chat.close()
       else if(ui.chat.speaking&&!overlay.hidden)ui.chat.hideSpeech()
@@ -308,6 +370,7 @@ function pointers(stage,ui){
       return
     }
     if(['TEXTAREA','SELECT','INPUT'].includes(e.target.tagName))return
+    if(k==='e'&&!e.repeat){e.preventDefault();ui.toggleFaces(true)}
     if(k==='h')ui.visible(overlay.hidden)
     if(k==='enter'&&!e.repeat&&e.target.tagName!=='BUTTON'){e.preventDefault();ui.chat.open()}
     if(views[+k-1])rig.reset(views[+k-1])

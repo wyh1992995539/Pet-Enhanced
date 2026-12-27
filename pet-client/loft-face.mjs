@@ -3,7 +3,7 @@ import { T, TAU, clamp, grid, mesh, mat, canvasTexture, ball } from './loft-form
 
 // 眼睑闭合用实际秒数，与动作片段的长度分开。循环动作首尾保持睁眼。
 const blinks=[3.03,8.46,12.71,13.06,18.57,23.16,29.4,33.84]
-export function eyelids(time,cycle=0){
+export function eyelids(time,cycle=0,continuous=false){
   const at=cycle?time%cycle:time%37.6
   let d=Infinity
   if(cycle){
@@ -11,6 +11,11 @@ export function eyelids(time,cycle=0){
     d=at-.687*cycle
   }else{
     for(const t of blinks)if(at>=t-.068&&at<t+.147){d=at-t;break}
+  }
+  if(continuous){
+    // 实时加载的曲面能在形态键之间插值，沿原眨眼窗口先快收再慢放。
+    const t=clamp(d<0?-d/.068:(d-.041)/.106)
+    return t*t*(3-2*t)
   }
   return d<-.068||d>=.147?1:d<-.035||d>=.104?.74:d<0||d>=.064?.36:0
 }
