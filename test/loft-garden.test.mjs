@@ -8,6 +8,8 @@ import {hop,seatTime} from '../pet-client/loft-hop.mjs'
 import {swingAt,swingPower,swayPoint} from '../pet-client/loft-terrace.mjs'
 import {crosses} from '../pet-client/loft-sight.mjs'
 import {createCamera} from '../pet-client/loft-camera.mjs'
+import {picker} from '../pet-client/loft-stage.mjs'
+import {swing,localXZ} from '../pet-client/loft-layout.mjs'
 import {T,v,batch,block} from '../pet-client/loft-forms.mjs'
 import {finPath,fishGaze} from '../pet-client/loft-reef.mjs'
 import {sailingFrame,wakeCount} from '../pet-client/loft-sailing.mjs'
@@ -649,6 +651,26 @@ test('贴近床角、餐桌和花箱的低视角能看到人物。全景手动�
       rig.reset(mode,true);rig.rotate(i*Math.PI*400/24,-158);rig.frame(l,dt)
       head.set(l.x,l.y+.816-.33*l.nap,l.z-.49*l.nap).project(rig.camera)
       assert.ok(Math.abs(head.x)<.96&&Math.abs(head.y)<.96,k+' '+i+' 失去观察对象')
+    }
+  }
+})
+test('秋千、书桌椅和露台上能直接捏住角色，点空座和松手仍选中家具',()=>{
+  for(const k of ['swing','desk','album'])for(const mode of ['follow','room','portrait','top']){
+    const l=lifeAt(k),rig=createCamera(),head=new T.Group()
+    head.position.set(l.x,l.y+.711,l.z)
+    rig.camera.aspect=1.78;rig.camera.updateProjectionMatrix()
+    rig.reset(mode,true);rig.frame(l,.03)
+    const picking=picker(rig.camera,l,{head},{hits:new Map()})
+    const hit=(pt,skip=false)=>{
+      const p=pt.clone().project(rig.camera)
+      return picking.intersect((p.x+1)/2,(1-p.y)/2,skip)?.id
+    }
+    assert.equal(hit(head.position),'pet',k+' '+mode)
+    assert.equal(hit(v(l.x,l.y+.425,l.z)),'pet')
+    assert.equal(hit(head.position,true),k==='album'&&mode==='top'?'doorway':k)
+    if(k==='swing'){
+      const [x,z]=localXZ(swing,.91,0)
+      assert.equal(hit(v(x,1.224,z)),'swing')
     }
   }
 })

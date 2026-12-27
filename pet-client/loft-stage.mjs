@@ -67,7 +67,7 @@ function zone([id,x,y,z,w,h,d,a=0],base) {
   return {id,box,inverse}
 }
 const areas=[[],boxes[1].map(b=>zone(b,0)),boxes[2].map(b=>zone(b,H))]
-function picker(camera,life,pet,room) {
+export function picker(camera,life,pet,room) {
   const cursor=new T.Vector2(),cast=new T.Raycaster(),floorPlane=new T.Plane(v(0,1,0),0)
   const head=v(),target=v(),test=v()
   function intersect(u,w,skipPet=false){
@@ -98,6 +98,10 @@ function picker(camera,life,pet,room) {
       for(const [center,radius] of [[head,.378],[v(life.x,life.y+.437,life.z),.334],[v(life.x,life.y+.174,life.z),.238]]){
         const dist=ray.distanceSqToPoint(center)
         if(dist<=radius**2){
+          // 花架和座椅的可点击盒包含中间的空气，剖开的门也保留回屋入口。
+          // 优先让人抓住头部中心或座位上的身体。松手时仍用原来的家具和地板判定。
+          const seated=hit?.id===life.key&&['swing','desk','album'].includes(life.key)
+          if(seated||(center===head&&dist<.281**2))return {id:'pet',point:life.pos}
           const front=ray.closestPointToPoint(center,test).distanceTo(ray.origin)-Math.sqrt(radius**2-dist)
           choose('pet',front,life.pos)
         }
