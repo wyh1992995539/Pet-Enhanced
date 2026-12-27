@@ -1,4 +1,6 @@
 import { T, v, clamp, mix, group, mesh, mat } from './loft-forms.mjs'
+import { runnerLift } from './loft-stride.mjs'
+import { stairLift } from './loft-flow.mjs'
 import { createMaid } from './loft-maid.mjs'
 import { PET_SCALE } from './loft-pet.mjs'
 import { createRoom } from './loft-room.mjs'
@@ -181,12 +183,13 @@ export async function createStage(canvas,initial={}){
     if(!state.talk)state.phrase=null
     const speech=state.phrase?speechAt(state.phrase,state.phrase.duration-state.talk):undefined
     const extra=drag?{}:{...life.options(),look:lastLook,pitch:lastPitch,eyes:lastLook*9,talk:state.talk>0,speech}
-    pet.pose(action,drag?elapsed:age,extra)
-    if(drag)pet.root.position.copy(drag.pt)
-    else pet.root.position.set(x,y,z)
     const spin=drag||rig.faceToward==null?0:rig.faceToward-yaw
     lastTurn+=Math.atan2(Math.sin(spin-lastTurn),Math.cos(spin-lastTurn))*(dt?1-Math.exp(-dt*9):1)
     pet.root.rotation.y=drag?rig.yaw:yaw+lastTurn
+    if(!drag)extra.stair=stairLift(x,z,pet.root.rotation.y,stairs)
+    pet.pose(action,drag?elapsed:age,extra)
+    if(drag)pet.root.position.copy(drag.pt)
+    else pet.root.position.set(x,life.stairs?y+runnerLift(z,y,life.walk):y,z)
     placePuzzle(action,extra.puzzle?.carry??1)
     const floorY=(life.floor-1)*H
     const seat=sit||nap||pose==='kitchen'

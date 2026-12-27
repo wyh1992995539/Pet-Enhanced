@@ -17,7 +17,10 @@ export function foot(phase,s,body,climb=0,up=true){
   const z=(cycle<1?.5-cycle:smooth(u)-.5)*FOOTSTEP/PET_SCALE
   const tap=Math.abs(Math.sin(phase))
   const lead=cycle<1
-  const stairZ=tap*((lead?.137:-.059)*(up?1:.9))
+  // 上楼先提鞋头，越过地毯凸出的包边再向前送脚。下楼的支撑点在另一侧。
+  const progress=cycle-Math.floor(cycle)
+  const reach=up?.006+.131*smooth((progress-.305)/.243):.123
+  const stairZ=tap*(lead?reach:(up?-.059:-.053))
   const stairLift=tap*(lead?.163:.038)
   const stepZ=z*(1-climb)+climb*stairZ
   const stepY=lift*.151*(1-climb)+climb*stairLift
@@ -35,6 +38,12 @@ export function foot(phase,s,body,climb=0,up=true){
 const run=(stairs.start-stairs.end)/stairs.count,rise=H/stairs.count
 const approach=.45,period=.344,depart=.768
 export const flightTime=approach+period*stairs.count+depart
+// 顶端最后一级铺有 11.5 毫米厚的地毯，路线高度仍以楼面为基准。
+// 转身时从直立过渡到屈膝，再短暂垫起脚跟，抵消两组关节角混合造成的下沉。
+export function runnerLift(z,y,walk){
+  const mat=smooth((z-stairs.end+.36)/.16)*smooth((stairs.end+.65-z)/.32)*smooth((y-H+.12)/.12)
+  return .0115*mat+.010*4*walk*(1-walk)
+}
 export function stairPose(age,from,to,ascending){
   const t=clamp(age/flightTime)
   const clock=(ascending?t:1-t)*flightTime

@@ -140,7 +140,7 @@ export async function createMaid(){
     })
     mixer.update(0)
     n[125].visible=sit<.994;n[127].visible=false
-    follow({settle:1,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
+    follow({settle:1,stair:state.stair,time:clock,cycle:state.cycle,step:state.step,walk,sit,nap,drag:+(action==='drag'),
       air:state.air,crouch:state.crouch,brace:state.brace,look:state.look,turn:chest.rotation.y,
       greet:action==='wave'?1:(state.greeting??+!!state.greet),voice:+!!state.talk},apply)
     body.position.copy(chest.position).multiplyScalar(1/unit)

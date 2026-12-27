@@ -6,10 +6,10 @@ import { readdirSync,readFileSync } from 'node:fs'
 import { H,activity,known,stairs,puzzleSpot,reachSpot } from '../pet-client/loft-layout.mjs'
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
-import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime } from '../pet-client/loft-stride.mjs'
+import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime,runnerLift } from '../pet-client/loft-stride.mjs'
 import { commandIn,speechBeats,speechAt } from '../pet-client/loft-dialog.mjs'
 import { eyelids } from '../pet-client/loft-face.mjs'
-import {follow,glance,hinges} from '../pet-client/loft-flow.mjs'
+import {follow,glance,hinges,stairLift} from '../pet-client/loft-flow.mjs'
 import loft from '../pet-client/loft-state.cjs'
 
 const names=Object.keys(known)
@@ -34,7 +34,7 @@ test('3D 小屋离线模板及资源完整，前端不能读取本地凭据',()=
 test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整，所需资源全部内置',async()=>{
   const {default:parts}=await import('../pet-client/loft-maid-data.mjs')
   const raw=gunzipSync(Buffer.from(parts.join(''),'base64'))
-  assert.equal(createHash('sha256').update(raw).digest('hex'),'66d7b1920dd4e96448de445bcb852f856ce799e0b7feb63760a6107285dc221c')
+  assert.equal(createHash('sha256').update(raw).digest('hex'),'be1b82cc10660cd495d709cac9d09b30dadfd0fe39baf86d6337236c8f2bd4e1')
   assert.equal(raw.toString('ascii',0,4),'glTF')
   const {images,buffers,nodes,meshes,animations,skins,extras:{driver}}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
   assert.ok([...images,...buffers].every(o=>!o.uri))
@@ -245,6 +245,44 @@ test('步幅与脚底定位相符，两侧支撑相的前后漂移及离地误�
     assert.ok(Math.abs(b+pose.ankle)<.001)
   }
 })
+test('上楼先抬脚再前送，顶端地毯与平台过渡平滑',()=>{
+  for(let i=0;i<stairs.count;i++){
+    const s=i%2?-1:1
+    function ankle(t){
+      const p=(i+t)*Math.PI,hip=balance(p,1),f=foot(p,s,hip,1,true)
+      return {z:(-.257*Math.sin(f.thigh)-.22*Math.sin(f.thigh+f.knee))*PET_SCALE,
+        y:(hip.y+.004-.257*Math.cos(f.thigh)-.22*Math.cos(f.thigh+f.knee)-.106)*PET_SCALE}
+    }
+    const before=ankle(.215),cross=ankle(.55)
+    assert.ok(before.y>.044&&before.z>=0&&before.z<.004)
+    assert.ok(cross.y>.071&&cross.z>.059)
+  }
+  assert.equal(runnerLift(stairs.end,H,1),.0115)
+  assert.equal(runnerLift(stairs.end-.5,H,1),0)
+  assert.equal(runnerLift(stairs.start,0,1),0)
+  assert.equal(runnerLift(stairs.start,0,.5),.010)
+  for(let i=0;i<600;i++){
+    const z=stairs.end-.6+i*.002
+    assert.ok(Math.abs(runnerLift(z+.002,H,1)-runnerLift(z,H,1))<.00023)
+  }
+})
+
+test('上下楼收尾随位置和朝向过渡，回到开阔处恢复自然尾摆',()=>{
+  const {x,start,end}=stairs,z=(start+end)/2
+  assert.equal(stairLift(x,z,0,stairs),1)
+  assert.equal(stairLift(x,z,Math.PI,stairs),0)
+  assert.equal(stairLift(x,start+.98,0,stairs),0)
+  assert.equal(stairLift(x,end-.6,0,stairs),0)
+  assert.equal(stairLift(x+1.5,z,0,stairs),0)
+  assert.ok(stairLift(x,start+.35,0,stairs)>.99)
+  let prev=1
+  for(let i=1;i<=300;i++){
+    const k=stairLift(x,z,Math.PI*i/300,stairs)
+    assert.ok(k<=prev&&prev-k<.015)
+    prev=k
+  }
+})
+
 test('正反方向在同一条楼梯轨迹，逐级触及踏面中心',()=>{
   const touched=new Set(),step=(stairs.start-stairs.end)/stairs.count
   let z=landing[1][1]
