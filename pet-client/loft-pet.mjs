@@ -97,7 +97,7 @@ export function createPet(rigOnly=false) {
   const props=dishes(chest)
   if(!rigOnly)batch(head)
   let last='stand'
-  function pose(action='stand',seconds=0,state={}) {
+  function pose(action='stand',seconds=0,state={},personal=false) {
     // 离线循环的首尾同相、同速。离散动作贴着节拍，头发、呼吸和尾巴保留各自的摆速。
     // 小屋内沿用连续的全局时间，坐下、起身或换手不会让呼吸重新开始。
     const duration=state.cycle>0?state.cycle:0
@@ -136,6 +136,15 @@ export function createPet(rigOnly=false) {
     const nod=speaking?.008*(state.speech?.nod??Math.sin(Math.PI*word)**2)+.024*sway(5.748):0
     pelvis.position.set(body.x*walk,mix(.578,body.y,walk)-.038*drag-.094*crouch,.033*sit)
     pelvis.rotation.set(-nap*1.565,body.turn*walk,.02*wave*drag+.036*rock)
+    const side=state.side
+    // 两双鞋底到踝关节的实测距离不同。重心和逆向求解共用同一高度。
+    const sideHeel=(personal||!rigOnly) ? .102 : .0987
+    if(side){
+      // 狭窄处侧移时依两脚间距降低重心，支撑脚留在地板上。
+      const h=Math.sqrt(Math.max(.01,.476**2-side.x**2-side.z**2))
+      pelvis.position.set(0,h+sideHeel-.094*crouch,0)
+      pelvis.rotation.y=0
+    }
     chest.rotation.set(.05*walk+.024*breath+.038*sit+.712*nap+.016*type*hold+.083*phone*hold+.226*crouch-.082*air+.109*push-.143*brace,.028*wave+.154*mirror*wave*hold+.136*walk*phase,.015*breath+.032*walk*phase)
     chest.position.y=.104+.009*breath+(rigOnly?.074*(1-sit)*(1-nap):0)
     const lean=hold*(.105*eat*(meal?.grasp??1)-.061*sip+.175*phone+.128*cube*grasp*(.498+.502*(transfer?.clear??1))-.009*type-.147*view+.065*kitchen+.079*mirror*breath)
@@ -145,7 +154,7 @@ export function createPet(rigOnly=false) {
     neck.rotation.set((rigOnly?-.058:-.048)+.018*breath+.04*walk-.245*nap+lean+nod+.092*cube*Math.sin(hold*Math.PI)+(state.pitch||0)*attention,
       (.049*sway(1.23)+(state.look||0))*attention+interest,.025*sway(1.81)+.064*greeting-.083*rock)
     // 唇中心取自实际口型曲面。先换算到手臂和道具使用的胸骨空间。
-    const lips=(rigOnly?v(0,-.4697,.2319):v(0,-.414,.664)).applyQuaternion(head.quaternion).add(head.position).applyQuaternion(neck.quaternion).add(neck.position)
+    const lips=(personal?v(-.0005,-.4302,.3072):rigOnly?v(0,-.4492,.258):v(0,-.414,.664)).applyQuaternion(head.quaternion).add(head.position).applyQuaternion(neck.quaternion).add(neck.position)
     if(!rigOnly){
       const backswing=.035*sway(1.75)+.054*walk*Math.sin(step-.53)
       hair.ahoge.rotation.z=backswing*1.46
@@ -162,6 +171,19 @@ export function createPet(rigOnly=false) {
     const mouth=nap>.42?0:speaking?voice:hello||action==='happy'?2:eat&&bite>.8?1:0
     expression(lid,mouth,nap<.4 && (closed||hello||speaking),state.eyes||0)
     for(const {thigh,shin,shoe,s} of legs) {
+      if(side){
+        const k=s*side.lead
+        const y=pelvis.position.y-sideHeel-Math.max(0,side.swing*k)
+        const h=Math.hypot(y,side.x),z=k*side.z
+        const knee=Math.acos(Math.max(-1,Math.min(1,(h*h+z*z-.257**2-.22**2)/(2*.257*.22))))
+        const bend=-Math.atan2(z,h)-Math.atan2(.22*Math.sin(knee),.257+.22*Math.cos(knee))
+        thigh.rotation.set(bend,0,Math.atan2(k*side.x,y),'ZXY')
+        shin.rotation.x=knee
+        shoe.quaternion.copy(thigh.quaternion).multiply(shin.quaternion).invert()
+        shoe.rotateY(s*.089)
+        continue
+      }
+      thigh.rotation.order='XYZ'
       const f=foot(step,s,body,climb,state.ascending)
       const quiet=-1.49*sit-.32*drag+.055*wave*sit*s-.579*crouch-.394*air*(1-sit)-.137*brace+.057*push*s
       thigh.rotation.set(mix(quiet,f.thigh,walk),-s*.06*sit,mix(s*(.041+.082*drag),f.sway,walk))
@@ -264,15 +286,19 @@ export function createPet(rigOnly=false) {
       arm.rotation.x=.563*walk*phase*s-.098-.62*sit-.46*pick-.216*air+.395*crouch
       arm.rotation.y=0
       const relaxed=rigOnly?(1-walk)*(1-sit)*(1-nap)*(1-waveHand)*(1-air)*(1-drag):0
-      arm.rotation.z-=s*.014*relaxed
-      arm.position.y+=.025*relaxed
-      arm.rotation.x+=.312*relaxed
-      arm.scale.setScalar(1-.134*relaxed)
-      fore.rotation.set(-.24-.06*walk-.44*sit-.43*pick-.443*relaxed,0,0)
+      if(personal){
+        arm.position.x-=s*.034*relaxed
+        arm.position.z+=.042*relaxed
+      }
+      arm.rotation.z+=s*(personal?.007:.018)*relaxed
+      arm.position.y+=(personal?.078:.042)*relaxed
+      arm.rotation.x+=(personal?.098:.312)*relaxed
+      arm.scale.setScalar(1-(personal?.143:.167)*relaxed)
+      fore.rotation.set(-.24-.06*walk-.44*sit-.43*pick+(personal?.224:-.443)*relaxed,0,0)
       hand.rotation.set(0,0,0)
       // 静坐时前臂向内收，手落在膝上。拿起物品前再从这个位置伸手。
       const rest=sit*(1-brace)*(1-nap)
-      const lap=v(.216*s,.026+.006*breath,.338)
+      const lap=personal?v(.188*s,.131+.006*breath,.408):v(.216*s,.026+.006*breath,.338)
       if(rest&&!pick)reach(limb,lap,rest)
       if(pick) {
         const point=type ? atKeyboard(t,s,duration,state,pelvis,chest)

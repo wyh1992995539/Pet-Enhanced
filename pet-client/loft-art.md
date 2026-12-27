@@ -4,4 +4,6 @@
 
 本地以女仆装 GLB 的骨架、服装和动作作为改编基础。上游原件 SHA-256 为 `54f8e2b295f8a0998ae42ff8b1a1e13632ec24f715d1aba284461570eb1634ab`。本版在 Blender 4.5.9 LTS 中重建头型、五官、发束、发饰、尾鳍与鞋袜，调整服装和道具，增加八个随动关节、眼睑和口型形态键。另按左右转身的轮廓修改侧发、虹膜、后发与双叶尾鳍。重新雕刻连续外卷、发沟与贴颊发梢，调整下巴和两侧眼眶、加宽尾鳍。小屋中根据坐卧和上下楼动态调整尾鳍与外卷。参考用户提供的三视图以及[路易不动发布的转身视频](https://www.bilibili.com/video/BV1weYR65EWR/)估算拍摄方向。未引入视频画面、音频或上游的程序代码。
 
-改编后 GLB 的 SHA-256 为 `be101b331ab26a0e9286a0e52ef501882ef931b9f7108eb64598b0e7ccc65eb7`。程序用 gzip 无损嵌入 `loft-maid-data.mjs`。运行时由小屋单独计算角色的行走、坐卧、表情及抓握。角色及视觉改编继续按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 署名、非商业性使用和相同方式共享。
+enhanced.25 继续调整内置模型的眼睑、虹膜、嘴部、刘海和长卷发，重做围裙上的鲸鱼、鞋扣和裙边。改编后 GLB 的 SHA-256 为 `dc9872bc8c48ceaacfcfe60ffd72bb81858897f57c8bb3cf50fabd6bbc2e69f1`。程序用 gzip 无损嵌入 `loft-maid-data.mjs`。运行时由小屋单独计算角色的行走、坐卧、表情及抓握。角色及视觉改编继续按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 署名、非商业性使用和相同方式共享。
+
+另可在本机加载单独绑定的个人造型，来源为[路易不动分享的展示模型](https://www.bilibili.com/video/BV1weYR65EWR/)。原模型与其本机适配文件均不随模块分发。分享目录未附开放许可，上述 CC BY-NC-SA 4.0 声明仅适用于各自的原作及授权改编部分。

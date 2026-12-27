@@ -1,4 +1,4 @@
-import { H,stairs,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
+import { H,stairs,sofa,bed,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
 import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
 import { checkedPlan,MAX_STEPS } from './loft-plan.mjs'
@@ -12,6 +12,10 @@ const ground=floor=>(floor-1)*H
 const sameSeat=(a,b)=>a.base&&a.spot===b.spot
 const holding=new Set(['desk','bedphone','kitchen','wardrobe','balcony'])
 const placed=new Set(['drink','dine','cube'])
+const byTable=key=>key==='drink'||key==='cube'
+const tableSpot=key=>key==='drink'?teaReach:reachSpot
+// 下跳已落地、双手完全松开，下一帧才开始伸手。取放共用这个进度。
+const emptyHands=.282
 // 从真正落座、拿好道具或到达落点开始计时。移动和上下楼都不消耗本步时间。
 const stay={kitchen:7,dine:10,drink:7,sofa:5,desk:8,cube:7,balcony:5,wardrobe:5,bedphone:7,
   sleep:12,play:1.5,upstairs:.65,downstairs:.65,wave:2.1}
@@ -64,7 +68,7 @@ export class Life {
   get goal(){return this.pending?.key||this.motion?.target?.key||this.key}
   get phase(){return this.motion?.kind||'rest'}
   get stairs(){return this.phase==='stairs'}
-  get canDrag(){return !this.stairs&&!['enter','leave','collect','serve'].includes(this.phase)}
+  get canDrag(){return !this.stairs&&!['enter','leave','collect','serve','shift'].includes(this.phase)}
   settle(a) {
     const pickup=placed.has(a.key)&&['enter','handoff'].includes(this.phase)
     if(a.key==='dine')this.lastMeal=this.elapsed
@@ -190,6 +194,11 @@ export class Life {
   }
   request(a,human=true){
     if(human)this.takeOver()
+    // 坐好尚未起身时可以直接改口，连原计划中的取物也不必启动。
+    if(this.phase==='handoff'){
+      if(byTable(a.key)){this.motion.target=a;return true}
+      this.motion=null
+    }
     if(this.motion&&this.motion.kind!=='walk'){this.pending=a;return true}
     this.pending=null
     if(this.motion){
@@ -219,10 +228,69 @@ export class Life {
     this.motion={kind:meal?'serve':'collect',take,target,age:0,freeze:this.age,duration:meal?1.137:2.28,
       delay,carry:take?0:1,grasp:take?0:1,taste:take?0:1}
   }
+  // 拿取点在沙发和茶几之间，普通寻路留出的转身半径放不下。先沿桌沿侧移到
+  // 沙发前的通道，再由现有寻路接手。换另一件道具只在桌边挪一步。
+  tableStep(from,target){
+    const to=byTable(target.key)?target:null
+    const item=from||to,start=this.pos,end=to?tableSpot(to.key):item.anchor
+    const steps=Math.max(1,Math.round(distance(start,end)/.215))
+    const startYaw=this.yaw,turn=Math.min(.47,Math.abs(delta(startYaw,item.yaw))*.177)
+    this.current=loose(1,start,startYaw)
+    this.sit=this.y=this.walk=this.age=0
+    this.fresh=false
+    this.motion={kind:from?(to?'shift':'leave'):'enter',table:true,item,target,to,start,end,
+      age:0,startYaw,turn,duration:turn+.325*steps,steps,fold:from?1:0}
+    this.moveAlongTable(this.motion,0)
+  }
+  moveAlongTable(m,dt){
+    const t=clamp(((m.age+=dt)-m.turn)/(m.duration-m.turn))
+    // 并步。靠目的地的脚先迈，另一只脚跟上，支撑脚始终停在原处。
+    const cycles=t*m.steps,n=Math.floor(cycles),u=2*(cycles-n)
+    const lead=smooth(u),follow=smooth(u-1),p=(n+(lead+follow)/2)/m.steps
+    const dx=m.end[0]-m.start[0],dz=m.end[1]-m.start[1],yaw=m.item.yaw
+    const x=Math.cos(yaw)*dx-Math.sin(yaw)*dz,z=Math.sin(yaw)*dx+Math.cos(yaw)*dz
+    const d=(lead-follow)/2/m.steps/PET_SCALE
+    const step=distance(this.pos,[m.start[0]+dx*p,m.start[1]+dz*p])
+    this.x=m.start[0]+dx*p;this.z=m.start[1]+dz*p
+    const toward=m.kind==='enter'?p:m.kind==='leave'?1-p:1
+    m.fold=smooth(toward/.69)
+    if(m.kind==='shift')m.lean=mix(+(m.item.key==='cube'),+(m.to.key==='cube'),p)
+    m.anticipation=.29*smooth((toward-.75)*4)
+    this.yaw=angle(m.startYaw,yaw,m.turn?smooth(m.age/m.turn):1)
+    this.stride+=step*Math.PI/FOOTSTEP
+    this.walk=.71*smooth(cycles/.44)*smooth((m.steps-cycles)/.44)
+    m.side={x:x*d,z:z*d,lead:Math.sign(x),swing:(u<1?1:-1)*.094*Math.sin(u*Math.PI)**2}
+    if(t<1)return
+    const target=this.pending||m.target
+    this.pending=null
+    if(!m.to){
+      this.settle(loose(1,m.end,this.yaw))
+      this.plan(target)
+    }else this.atTable(m.to,target)
+  }
+  atTable(item,target){
+    if(item.key!==target.key&&target.key!=='sofa'){
+      this.tableStep(item,target)
+      return
+    }
+    this.current=item
+    this.yaw=item.yaw
+    this.walk=this.age=0
+    const take=item.key===target.key
+    this.transfer(take,target)
+    const m=this.motion
+    m.delay=m.carry=m.grasp=m.taste=0
+    m.age=(take?emptyHands:1-emptyHands)*m.duration
+    this.collect(m,0)
+  }
   collect(m,dt){
     // 正放取回，倒放归位。只有双手已经抵达桌面才提起物品。
     m.age+=dt
-    const t=clamp((m.age-m.delay)/m.duration),p=m.take?t:1-t
+    let t=clamp((m.age-m.delay)/m.duration)
+    // 在起跳前的最后一个渲染帧改口，也要能在地面转向。
+    if(m.take&&m.kind==='collect'&&this.pending&&this.pending.key!==this.key&&
+       (m.age-dt)/m.duration<=.683)t=Math.min(t,.683)
+    const p=m.take?t:1-t
     m.taste=m.delay?smooth(1-m.age/m.delay):0
     this.age=m.take?0:m.freeze
     if(m.kind==='serve'){
@@ -238,7 +306,18 @@ export class Life {
       else this.transition(this.current,false,next)
       return
     }
-    const reach=this.key==='drink'?teaReach:reachSpot
+    const reach=tableSpot(this.key)
+    // 取物途中改口，若尚在桌边，沿原轨迹收手或放回物品，不带着它回座位。
+    if(m.take&&this.pending&&this.pending.key!==this.key&&p>=emptyHands&&p<=.683){
+      m.take=false;m.target=this.pending;this.pending=null
+      m.age=(1-p)*m.duration
+    }
+    const nextAtTable=this.pending||m.target
+    if(!m.take&&nextAtTable.key!=='sofa'&&p<=emptyHands&&this.y<.001&&this.sit===0){
+      this.pending=null
+      this.atTable(this.current,nextAtTable)
+      return
+    }
     const down=smooth((p-.035)/.246),up=smooth((p-.683)/.269)
     const across=down-up
     const a=this.current
@@ -270,7 +349,8 @@ export class Life {
   arrive(target){
     if(this.floor!==target.floor){
       this.motion={kind:'stairs',to:target.floor,from:this.floor,target,age:0,initialYaw:this.yaw}
-    }else if(target.base)this.transition(target,true,target)
+    }else if(byTable(target.key))this.tableStep(null,target)
+    else if(target.base)this.transition(target,true,target)
     else {
       const left=this.yaw
       this.settle(target);this.yaw=left
@@ -353,7 +433,8 @@ export class Life {
         if(!action){this.next=this.elapsed+50;return}
         this.issue(action,false)
       }
-    }else if(m.kind==='collect'||m.kind==='serve')this.collect(m,dt)
+    }else if(m.table)this.moveAlongTable(m,dt)
+    else if(m.kind==='collect'||m.kind==='serve')this.collect(m,dt)
     else if(m.kind==='release'){
       if((m.age+=dt)>=m.duration){
         const goal=this.pending||m.target
@@ -394,6 +475,7 @@ export class Life {
   }
   get pose(){
     if(['collect','serve','handoff','release'].includes(this.phase))return this.key
+    if(this.motion?.table)return this.walk>.05?'walk':'stand'
     if(((this.phase==='leave'&&this.key!=='dine')||this.motion?.sharedBed)&&this.motion.age<.36)return this.key
     if(this.motion)return this.walk>.05?'walk':'stand'
     return this.key
@@ -419,7 +501,13 @@ export class Life {
     }
     // 进出座椅时动作名会经过 stand 和 walk，座位类型保持到过渡结束。
     const typing=this.pose==='desk'?[keystroke(this.age,-1),keystroke(this.age,1)]:null
-    return {seat:m?.item?.key??this.key,slide:m?.slide??0,armLift:m?.armLift??0,
+    // 床板和坐垫前的最后半步也要收尾。走出狭窄区域后再展开。
+    const rest=this.floor===1?sofa:bed
+    const c=Math.cos(rest.angle||0),d=Math.sin(rest.angle||0)
+    const x=this.x-rest.x,z=this.z-rest.z
+    const edge=Math.hypot(Math.max(0,Math.abs(c*x-d*z)-rest.w/2),Math.max(0,Math.abs(d*x+c*z)-rest.d/2))
+    const narrow=smooth((.97-edge)/.33)*(1-this.sit)*(1-this.nap)
+    return {side:m?.side||0,narrow,lean:m?.lean,seat:m?.item?.key??this.key,slide:m?.slide??0,armLift:m?.armLift??0,
       fold:m?.kind==='collect'?1:(m?.fold??0),typing,step:this.stride,walk:this.walk,
       nap:this.nap,sit:this.sit,time:this.elapsed,puzzle,tea,meal,
       hold:weight*(putAway?smooth(1-m.age/.36):1),air:m?.air??0,

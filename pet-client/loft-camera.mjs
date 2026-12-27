@@ -106,6 +106,15 @@ export function createCamera(areas){
         const reach=1-smooth(y/.321)
         a+=.392*reach;t+=.048*reach;tz+=.069*reach
       }
+      if(motion?.table){
+        // 继承手持物的近景。换物时平滑转到另一侧，走出茶几后接上跟走镜头。
+        const weight=motion.lean??+(motion.item.key==='cube')
+        const reach=motion.fold
+        a=mix(.195,mix(front.drink[0],front.cube[0],weight)+.392,reach)
+        t=mix(.397,mix(front.drink[1],front.cube[1],weight)+.048,reach)
+        r=mix(5.04*wide,(close?2.046:3.55)*Math.sqrt(wide),reach)
+        tz+=.069*reach
+      }
       if(subject==='dine'||subject==='desk')ty+=.048
       if(subject==='kitchen')ty+=.036
       if(subject==='wardrobe'){tx+=.34;tz+=.065;ty+=.141}

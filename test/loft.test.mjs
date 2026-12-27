@@ -5,6 +5,7 @@ import {gunzipSync} from 'node:zlib'
 import { readdirSync,readFileSync } from 'node:fs'
 import { H,activity,known,stairs,puzzleSpot,reachSpot,keyboard,keystroke,movingKeys } from '../pet-client/loft-layout.mjs'
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
+import { directPlan } from '../pet-client/loft-plan.mjs'
 import { Life } from '../pet-client/loft-life.mjs'
 import { balance,foot,FOOTSTEP,PET_SCALE,stairPose,flightTime,runnerLift } from '../pet-client/loft-stride.mjs'
 import { commandIn,speechBeats,speechAt } from '../pet-client/loft-dialog.mjs'
@@ -34,7 +35,7 @@ test('3D 小屋离线模板及资源完整，前端不能读取本地凭据',()=
 test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整，所需资源全部内置',async()=>{
   const {default:parts}=await import('../pet-client/loft-maid-data.mjs')
   const raw=gunzipSync(Buffer.from(parts.join(''),'base64'))
-  assert.equal(createHash('sha256').update(raw).digest('hex'),'be101b331ab26a0e9286a0e52ef501882ef931b9f7108eb64598b0e7ccc65eb7')
+  assert.equal(createHash('sha256').update(raw).digest('hex'),'dc9872bc8c48ceaacfcfe60ffd72bb81858897f57c8bb3cf50fabd6bbc2e69f1')
   assert.equal(raw.toString('ascii',0,4),'glTF')
   const {images,buffers,nodes,meshes,animations,skins,extras:{driver}}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
   assert.ok([...images,...buffers].every(o=>!o.uri))
@@ -62,6 +63,31 @@ test('内嵌精修模型的来源、头发骨架、五官和坐姿变形完整�
     const hinge=named('Hinge_'+key)
     assert.ok(hinge)
     for(const path of ['rotation','scale'])assert.ok(animations.every(a=>a.channels.some(c=>nodes[c.target.node]===hinge&&c.target.path===path)))
+  }
+})
+
+test('尚未离开沙发就改口时跳过错误的取物动作，临近起跳也能在地面收手',()=>{
+  for(const k of ['drink','cube']){
+    const life=new Life({initial:'sofa',auto:false})
+    life.issue(k);life.tick(.12)
+    life.issue('sofa')
+    assert.equal(life.phase,'rest')
+    life.issue(k);life.tick(.21)
+    life.issue('sleep')
+    assert.equal(life.phase,'leave')
+    assert.equal(life.options().seat,'sofa')
+    const last=new Life({initial:'sofa',auto:false})
+    last.issue(k)
+    while(last.phase==='handoff')last.tick(1/30)
+    last.tick(.6829*last.motion.duration)
+    assert.equal(last.y,0)
+    last.issue('sleep')
+    for(let i=0;i<420&&!last.stairs;i++){
+      last.tick(1/30)
+      assert.equal(last.y,0)
+      assert.equal(last.sit,0)
+    }
+    assert.ok(last.stairs)
   }
 })
 
@@ -567,4 +593,126 @@ test('交替敲击两排键帽，跨周期保持位移与按下深度连续',()=
   assert.ok(l.options().typing[0].depth>.003)
   l.issue('sofa');finish(l)
   assert.equal(l.options().typing,null)
+})
+
+test('喝茶和玩魔方后去睡觉、吃饭或走开，松手就从地面出发，不二次回座',()=>{
+  for(const initial of ['drink','cube'])for(const hz of [30,60,89])for(const goal of ['sleep','desk','dine','stand','night']){
+    const life=new Life({initial,auto:goal==='night',hour:()=>0,random:()=>.3})
+    if(goal==='sleep')assert.ok(life.arrange(directPlan('去睡觉觉吧')))
+    else if(goal==='stand')assert.ok(life.go(-2.22,2.48))
+    else if(goal==='night'){life.next=0;life.tick(1/hz)}
+    else assert.ok(life.issue(goal))
+    let grounded=false,released=false,walking=false,prev=1
+    for(let i=0;i<45*hz&&life.motion;i++){
+      const state=life.options(),prop=state.puzzle||state.tea
+      if(life.stairs||life.phase==='enter')break
+      if(life.y<1e-6)grounded=true
+      if(grounded){
+        assert.equal(life.sit,0)
+        assert.ok(life.y<1e-6&&state.air===0)
+        assert.notEqual(life.key,'sofa')
+      }
+      if(prop){
+        assert.ok(!released&&prop.carry<=prev)
+        prev=prop.carry
+        if(prop.carry===0)assert.ok(grounded)
+      }else{
+        assert.equal(prev,0)
+        assert.ok(grounded)
+        released=true
+      }
+      if(life.motion.table){assert.ok(!life.canDrag&&released&&state.side);assert.ok(!walking)}
+      if(life.phase==='walk'){walking=true;assert.ok(openFloor(1,...life.pos))}
+      const [x,z]=life.pos
+      life.tick(1/hz)
+      assert.ok(Math.hypot(x-life.x,z-life.z)<3/hz,'落地后不可瞬移')
+    }
+    assert.ok(grounded&&released&&walking)
+    finish(life)
+    assert.equal(life.key,goal==='night'?'sleep':goal)
+  }
+})
+
+test('喝茶和玩魔方互换只下一次、上一次，直接坐沙发仍回座，外面走来先取物再上座',()=>{
+  for(const initial of ['drink','cube','sofa','desk'])for(const goal of ['drink','cube','sofa']){
+    if(initial===goal||initial==='desk'&&goal==='sofa')continue
+    const life=new Life({initial,auto:false})
+    assert.ok(life.issue(goal))
+    let previous=initial==='desk'?0:1,down=0,up=0,shift=0
+    const transfers=[]
+    for(let i=0;life.motion&&i<1800;i++){
+      const s=life.options()
+      if(s.seat!=='desk'){
+        if(s.seat==='sofa'&&initial==='desk')assert.fail('取物前不应先坐下')
+        assert.ok(!s.tea||!s.puzzle)
+        if(s.tea||s.puzzle){
+          const id=[life.key,life.motion.take].join('/')
+          if(transfers.at(-1)!==id)transfers.push(id)
+        }
+        if(life.phase==='shift'){shift++;assert.ok(!s.tea&&!s.puzzle&&!s.sit&&!life.y)}
+        if(previous>.5&&s.sit<=.5)down++
+        if(previous<=.5&&s.sit>.5)up++
+        previous=s.sit
+      }
+      life.tick(1/60)
+    }
+    assert.equal(life.key,goal)
+    assert.equal(up,1)
+    assert.equal(down,initial==='desk'?0:1)
+    const expected=[]
+    if(initial==='drink'||initial==='cube')expected.push(initial+'/false')
+    if(goal!=='sofa')expected.push(goal+'/true')
+    assert.deepEqual(transfers,expected)
+    assert.equal(shift>0,expected.length===2)
+  }
+})
+
+test('连续计划从茶杯换到魔方再上楼，只有实际拿稳的时间计入每步',()=>{
+  const life=new Life({initial:'sofa',auto:false})
+  assert.ok(life.arrange(directPlan('先喝茶1秒，再玩魔方2秒，然后去睡觉')))
+  const settled=[],spent={drink:0,cube:0}
+  let jumps=0
+  for(let i=0;i<3600&&life.sequence;i++){
+    if(!life.motion){
+      if(settled.at(-1)!==life.key)settled.push(life.key)
+      if(life.key in spent)spent[life.key]++
+    }
+    const seat=life.floor===1&&life.sit>.5
+    life.tick(1/60)
+    if(!seat&&life.floor===1&&life.sit>.5)jumps++
+  }
+  assert.equal(life.planError,'')
+  assert.equal(life.sequence,null)
+  assert.deepEqual(settled,['drink','cube','sleep'])
+  assert.deepEqual(spent,{drink:60,cube:120})
+  assert.equal(jumps,2)
+  assert.equal(life.key,'sleep')
+})
+
+test('取放和换物期间临时改口或停止，不补跳、不带走道具、不恢复旧指令',()=>{
+  for(const initial of ['cube','drink'])for(const change of ['reach','carry','return','shift','leave','stop']){
+    const picking=['reach','carry'].includes(change)
+    const life=new Life({initial:picking?'sofa':initial,auto:false})
+    life.issue(picking?initial:change==='shift'?(initial==='cube'?'drink':'cube'):'desk')
+    const ready=()=>{
+      const m=life.motion
+      if(change==='reach')return m.take&&m.grasp>.43&&m.carry===0
+      if(change==='carry')return m.take&&m.carry>.5
+      if(change==='return')return !m.take&&m.carry<.6&&m.carry>0
+      return life.phase===(change==='stop'?'leave':change)&&m.age>.12
+    }
+    for(let i=0;i<500&&life.motion&&!ready();i++)life.tick(1/60)
+    assert.ok(life.motion&&ready(),change)
+    life.issue('dine')
+    assert.ok(change==='stop'?life.halt():life.issue('sleep'))
+    for(let i=0;i<800&&life.motion&&!life.stairs;i++){
+      assert.equal(life.sit,0)
+      assert.equal(life.y,0)
+      assert.notEqual(life.key,'sofa')
+      life.tick(1/60)
+    }
+    finish(life)
+    assert.equal(life.key,change==='stop'?'stand':'sleep')
+    assert.equal(life.pending,null)
+  }
 })

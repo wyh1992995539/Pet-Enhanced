@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 // 不向网页暴露 IPC 对象、文件系统、主机地址、令牌或任意请求能力。
 if(process.isMainFrame)contextBridge.exposeInMainWorld('petLoft', {
+  wardrobe:()=>ipcRenderer.invoke('pet:loft:wardrobe'),
   ready:()=>ipcRenderer.send('pet:loft:ready'),
   failure:()=>ipcRenderer.send('pet:loft:failed'),
   leave:outside=>ipcRenderer.send('pet:loft:leave',outside===true),

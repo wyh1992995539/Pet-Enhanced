@@ -55,6 +55,7 @@ test('小屋只接收当前窗口主文档发来的请求，嵌套帧、其他�
   const check=async o=>{
     q.send(o,'ready');q.send(o,'classic');q.send(o,'leave',true);q.send(o,'draft','草稿')
     q.send(o,'state',snapshot)
+    assert.equal(await q.invoke(o,'wardrobe','host.json'),null)
     assert.equal((await q.invoke(o,'history')).ok,false)
     assert.equal((await q.invoke(o,'send','你好',snapshot)).ok,false)
   }
@@ -71,6 +72,17 @@ test('小屋只接收当前窗口主文档发来的请求，嵌套帧、其他�
   assert.deepEqual(q.notes,['ready','exit','ready'])
   assert.equal(q.calls.length+q.drafts.length,0)
   w.close()
+})
+test('个人造型只能在本机小屋就绪前取用，远程及已就绪窗口不能反复加载',async()=>{
+  const q=harness(),e=q.origin()
+  q.access.local=false
+  assert.equal(await q.invoke(e,'wardrobe','../host.json'),null)
+  q.access.local=true
+  q.send(e,'ready')
+  assert.equal(await q.invoke(e,'wardrobe'),null)
+  assert.equal(q.calls.length,0)
+  assert.equal(q.replies.length,0)
+  q.win.close()
 })
 test('上报去重并丢弃外来字段，回顾只返回最后 50 条对话及白名单字段',async()=>{
   const q=harness(),e=q.origin()

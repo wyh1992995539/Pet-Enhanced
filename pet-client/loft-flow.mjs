@@ -53,11 +53,11 @@ export function follow({time,cycle=0,step=phase(time,cycle,12.56),walk=0,sit=0,n
   const away=sit*(1-.52*brace)
   // 在站姿下让尾柄向下垂，尾鳍展平。起步时先收尾，随后再向后摆。
   const rest=settle*Math.max(0,1-sit-nap-drag-air-crouch-walk)
-  set('Caudal',-.176*rest+.016*breath+walk*(.168+.051*hop)+.023*nod+.39*away+.29*air+.21*crouch+.125*drag+.74*nap+stair*(1.11-.33*rest),
+  set('Caudal',-.141*rest+.016*breath+walk*(.168+.051*hop)+.023*nod+.39*away+.29*air+.21*crouch+.125*drag+.74*nap+stair*(1.11-.33*rest),
       .119*sway+.273*run+.073*drag+.828*away+.95*nap-.21*turn,
       .041*sin(drift-.64)+.082*run-.18*away+.116*nap,
       1-.12*nap,1-.136*away-.45*nap,1-.268*away-.52*nap-.144*stair)
   const turnTip=sin(swell-.57)*quiet,fold=sin(step-1.69)*walk
   set('Flukes',-.005*rest+.099*turnTip+.071*rest*(1-cos(swell))+.084*fold+.08*sit+.08*walk+.13*air-.66*stair,
-    .147*sin(drift-.97)*quiet+.154*fold-.187*away,.079*rest+(.251-.156*rest)*sin(swell)+.263*fold+.143*sit+.147*air)
+    .147*sin(drift-.97)*quiet+.154*fold-.187*away,.067*rest+(.251-.164*rest)*sin(swell)+.263*fold+.143*sit+.147*air)
 }

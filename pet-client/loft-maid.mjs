@@ -3,6 +3,7 @@ import {T,v,group,ball} from './loft-forms.mjs'
 import {createPet,seated} from './loft-pet.mjs'
 import {follow,hinges,phase,glance} from './loft-flow.mjs'
 import {expression} from './loft-expression.mjs'
+import {fitLocal} from './loft-wardrobe.mjs'
 import encoded from './loft-maid-data.mjs'
 
 async function decode(){
@@ -28,8 +29,16 @@ async function parse(bytes){
   return loader.parseAsync(data,'')
 }
 
-export async function createMaid(){
-  const {scene,animations,parser}=await decode(),n=[]
+async function personalModel(){
+  try{
+    const data=await globalThis.petLoft?.wardrobe?.()
+    return data instanceof ArrayBuffer?data:null
+  }catch{return null}
+}
+export async function createMaid(local){
+  let dress
+  const [base,model]=await Promise.all([decode(),local===undefined?personalModel():local])
+  const {scene,animations,parser}=base,n=[]
   scene.traverse(o=>{
     const i=parser.associations.get(o)?.nodes
     if(i!=null)n[parser.json.extras.driver[i]]=o
@@ -79,13 +88,16 @@ export async function createMaid(){
   }
   // 原手型适合握东西。挥手时四指随手腕伸展，收回手掌时逐渐屈指。
   const fingers=[90,104].map(index=>{
-    const hand=n[index],s=index===90?-1:1
+    const hand=n[index]
     const digits=[]
+    const web=group(hand,'掌缘',0,-.023,0)
+    ball(web,0xfbe0d3,0,0,0,.019,.022,.034,18).material=hand.material
+    digits.push(web)
     for(let k=0;k<4;k++){
-      const finger=group(hand,'指节',s*(k-1.5)*.0117,-.028,0)
-      const length=[.032,.038,.035,.027][k]
-      ball(finger,0xf7cab1,0,-length*.43,0,.007,length*.63,.009,10)
-      finger.rotation.z=s*(k-1.5)*.135
+      const finger=group(hand,'指节',0,-.029,(k-1.5)*.0146)
+      const length=[.031,.041,.045,.038][k]
+      ball(finger,0xfbe0d3,0,-length*.43,0,.0084,length*.63,.0076,16).material=hand.material
+      finger.userData.open=-(k-1.5)*.105
       digits.push(finger)
     }
     return digits
@@ -99,7 +111,13 @@ export async function createMaid(){
   const pivot=group(pet.root,'原作动作')
   pivot.scale.setScalar(unit)
   const source=new T.AnimationMixer(scene)
+  // 试穿版的尾鳍比原骨架长。只微调当前取样，下一次取样前恢复原轨道。
+  let rawTail
+  function undoTail(){
+    if(rawTail){joints.Caudal.quaternion.copy(rawTail);rawTail=null}
+  }
   pet.preview=(name,time)=>{
+    undoTail()
     if(sample?.getClip().name!==name){
       sample?.stop()
       if(!sample){
@@ -118,17 +136,26 @@ export async function createMaid(){
     }
     sample.time=time
     source.update(0)
+    if(dress){
+      rawTail=joints.Caudal.quaternion.clone()
+      joints.Caudal.rotation.x+=.048
+      pivot.position.y=0
+      if(name==='walk')pivot.position.y=.0005-pet.soleHeight()
+    }
     // 形态键与发饰转轴已随原动作烘焙到 GLB，逐帧预览直接取样。
+    dress?.()
     return face
   }
   function pose(action='stand',t=0,state={}){
     if(sample){
+      undoTail()
       sample.stop();sample=null
+      pivot.position.y=0
       pelvis.add(scene);scene.scale.setScalar(unit)
       pelvis.visible=true
       secondary.forEach(a=>a.play())
     }
-    drive(action,t,state)
+    drive(action,t,state,!!model)
     const clock=state.time??t
     const sit=state.sit??+seated.has(action),nap=state.nap??+(action==='sleep')
     const walk=state.walk??+(action==='walk')
@@ -153,14 +180,18 @@ export async function createMaid(){
     if(curl||nap||air){
       const lift=air*(1-curl)*(office?.51:1.195)
       const tail=joints.Caudal.rotation
-      tail.x+=(office?.203:.277)*chair+.952*nap+lift+.524*air*(state.fold||0)*(1-chair)
+      tail.x+=(office?.224:.277)*chair+.952*nap+lift+.524*air*(state.fold||0)*(1-chair)
       tail.y-=.828*chair
       tail.z+=.18*chair
       joints.Caudal.quaternion.premultiply(sideTurn.setFromAxisAngle(vertical,1.582*curl+.416*curl*(1-chair)))
       joints.Flukes.rotation.x-=(office?.644:.466)*chair
+      // 鳍面在窄扶手下合拢些。等离开椅面再慢慢展开。
+      joints.Flukes.scale.y-=.246*chair*(office?1:.21)+.124*nap
+      joints.Flukes.scale.x-=.062*nap
     }
     // 让两边的长发向内弯曲，避开办公椅的扶手，保留发顶的宽度。
     if(chair){
+      if((state.seat??action)==='dine')joints.Cascade.scale.z-=.047*chair
       joints.Tide_L.scale.y-=.055*chair
       joints.Tide_R.scale.y-=.055*chair
     }
@@ -181,12 +212,12 @@ export async function createMaid(){
     const scoot=curl*(1-chair)
     if(scoot){
       joints.Cascade.scale.y-=.223*scoot
-      const lean=(state.seat??action)==='drink'?.16:1
+      const lean=state.lean==null?((state.seat??action)==='drink'?.16:1):.16+.84*state.lean
       joints.Cascade.rotation.x-=.232*scoot*lean
       joints.Tide_R.rotation.x-=.151*scoot*lean
       joints.Tide_L.rotation.x-=.151*scoot*lean
-      joints.Tide_L.scale.y-=.209*scoot
-      joints.Tide_R.scale.y-=.209*scoot
+      joints.Tide_L.scale.y-=.249*scoot
+      joints.Tide_R.scale.y-=.249*scoot
     }
     if(office&&(chair||air)){
       const fold=Math.min(1,chair+air*1.045)
@@ -197,6 +228,24 @@ export async function createMaid(){
       joints.Tide_R.rotation.z-=.498*fold+.14*(state.armLift||0)
       joints.Tide_L.scale.y-=.086*fold
       joints.Tide_R.scale.y-=.086*fold
+    }
+    const narrow=(state.narrow||0)*(1-.75*curl)
+    joints.Caudal.scale.z-=.221*narrow
+    joints.Flukes.scale.z-=.072*narrow
+    if(dress){
+      // 展示模型的尾尖更长，离开座位与经过楼梯时在原动作上略抬尾柄。
+      const ramp=state.stair||0
+      joints.Caudal.scale.x-=.147*nap
+      joints.Caudal.rotation.x+=.071*(1-chair)*(1-nap)+.199*ramp
+      joints.Caudal.scale.z-=.117*ramp+.082*air+.342*(state.crouch||0)+.059*scoot
+      joints.Flukes.scale.z-=.258*scoot+.068*chair
+      joints.Cascade.scale.y-=.208*scoot
+      joints.Cascade.scale.z-=.114*nap+.173*scoot
+      if(office){
+        const lift=Math.min(1,chair+air)
+        joints.Tide_L.scale.y-=.051*lift
+        joints.Tide_R.scale.y-=.051*lift
+      }
     }
     body.position.copy(chest.position).multiplyScalar(1/unit)
     body.position.add(delta.set(0,.044,0).applyQuaternion(chest.quaternion))
@@ -228,10 +277,11 @@ export async function createMaid(){
       for(const digit of fingers[s<0?0:1]){
         digit.visible=handPose.visible
         digit.scale.y=handPose.scale.x
-        digit.rotation.x=(1-handPose.scale.x)*1.54
+        digit.rotation.x=(digit.userData.open||0)*handPose.scale.x+(1-handPose.scale.x)*1.54
       }
       if(handPose.visible){
-        const target=deltaQ.multiply(handPose.quaternion).multiply(turnPalm)
+        // handPose 已经在前臂局部坐标系，重新应用前臂的逆旋转会让挥手变成攥拳。
+        const target=deltaQ.copy(handPose.quaternion).multiply(turnPalm[s<0?0:1])
         hand.quaternion.slerp(target,handPose.scale.x)
       }
     }
@@ -247,9 +297,20 @@ export async function createMaid(){
       n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(phase(clock,state.cycle,3.12))))
       n[i+3].quaternion.copy(shoe.quaternion)
     }
+    dress?.(office?Math.min(1,chair+air):0)
   }
-  const deltaQ=new T.Quaternion(),turnPalm=new T.Quaternion().setFromAxisAngle(v(0,0,1),Math.PI)
+  const deltaQ=new T.Quaternion(),turnPalm=[-1,1].map(s=>new T.Quaternion().setFromAxisAngle(v(0,0,1),Math.PI)
+    .multiply(new T.Quaternion().setFromAxisAngle(vertical,s*Math.PI/2)))
   pet.pose=pose
   pose()
+  if(model){
+    try{
+      dress=await fitLocal(pet,scene,model)
+      pose()
+    }catch{
+      // 绑定中途出错时舍弃已改过的骨架，重新解码一次内置造型。
+      return createMaid(null)
+    }
+  }
   return pet
 }

@@ -15,14 +15,14 @@ export function expression(scene){
     const crisp=['Pearl_Ink','Pearl_Eye'].includes(m.name)
     const silk=m.name==='Pearl_Hair'||m.name==='Pearl_Tail'
     const fabric=m.name.startsWith('Pearl_Fabric')
-    const keep=crisp?'0.80':silk?'0.39':'0.45'
+    const keep=crisp?'0.80':silk?'0.54':'0.48'
     // 让发束沿切线方向形成细而柔和的暗边。轮廓来自真实法线，转头时光斑跟着发束走。
     const edging=silk?`
       float cosine = abs(dot(normal, normalize(vViewPosition)));
-      float edge = 1.0 - smoothstep(0.01, 0.39, cosine);
+      float edge = 1.0 - smoothstep(0.023, 0.31, cosine);
       float rim = 1.0 - smoothstep(0.09, 0.46, abs(cosine - 0.40));
-      outgoingLight = mix(outgoingLight, outgoingLight * vec3(0.41,0.47,0.61),edge);
-      outgoingLight += diffuseColor.rgb*vec3(0.11,0.135,0.14)*rim*max(0.0,normal.y*0.61+0.29);
+      outgoingLight = mix(outgoingLight, outgoingLight * vec3(0.16,0.19,0.32),edge);
+      outgoingLight += diffuseColor.rgb*vec3(0.073,0.085,0.11)*rim*max(0.0,normal.y*0.61+0.29);
     `:fabric?`
       float pearl = smoothstep(0.50,0.90,min(diffuseColor.r,diffuseColor.g));
       outgoingLight += vec3(0.005,0.055,0.082)*pearl;
@@ -38,7 +38,7 @@ export function expression(scene){
   return ({lid=1,mouth=0,smile=false},look=0)=>{
     const close=1-clamp(lid)
     const values={Joy:smile?close:0,Blink:smile?0:close,Glance:clamp(look/3,-1,1)*lid,
-      Open:mouth===1?.34:mouth===2?.87:0,Round:mouth===3?.94:0,Smile:smile?.86:mouth?.12:.29}
+      Open:mouth===1?.34:mouth===2?.87:0,Round:mouth===3?.94:0,Smile:smile?.86:mouth?.12:.042}
     // 眼白、虹膜和高光按眼睑实际扫过的区域收进皮肤，眼线仍按完整轨迹移动。
     const knots=[0,.32,.62,.84,1],names=smile?['','Glee1','Glee2','Glee3','Joy']:['','Doze1','Doze2','Doze3','Blink']
     const segment=close<.32?0:close<.62?1:close<.84?2:3

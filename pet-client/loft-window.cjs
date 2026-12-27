@@ -2,6 +2,32 @@
 const path=require('node:path')
 const {pathToFileURL}=require('node:url')
 const {scene}=require('./loft-state.cjs')
+const {lstat,open:openFile}=require('node:fs/promises')
+const {createHash}=require('node:crypto')
+
+// 私人模型由用户单独放在 pet 数据目录，不随客户端模板分发。文件名、
+// 长度和版本摘要均固定，网页不能指定路径、替换数据或读取任意 GLB。
+const wardrobeFile='whale-local-25.glb'
+const wardrobeSize=68248936
+const wardrobeSha='9d1b4ce709950c2320c8741e644a5f1f6ce1e89588e717bb6090debbe8a3a167'
+async function wardrobe(dir){
+  const file=path.resolve(dir,'..',wardrobeFile)
+  const entry=await lstat(file)
+  if(!entry.isFile()||entry.size!==wardrobeSize)return null
+  const f=await openFile(file,'r')
+  try{
+    const info=await f.stat()
+    if(!info.isFile()||info.size!==wardrobeSize)return null
+    const bytes=new Uint8Array(wardrobeSize)
+    let offset=0
+    while(offset<bytes.length){
+      const {bytesRead}=await f.read(bytes,offset,bytes.length-offset,offset)
+      if(!bytesRead)return null
+      offset+=bytesRead
+    }
+    return createHash('sha256').update(bytes).digest('hex')===wardrobeSha?bytes.buffer:null
+  }finally{await f.close()}
+}
 
 const offline=()=>({ok:false,reason:'disconnected'})
 const limit=(value,n=500)=>typeof value==='string'?value.slice(0,n):''
@@ -59,6 +85,16 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
     if(!active())return
     classic=true;current.close()
   }
+  let fitting=false
+  ipcMain.handle('pet:loft:wardrobe',async e=>{
+    if(!from(e)||ready||fitting||!getAccess().local)return null
+    fitting=true
+    try{
+      const bytes=await wardrobe(dir)
+      return from(e)&&!ready&&getAccess().local?bytes:null
+    }catch{return null}
+    finally{fitting=false}
+  })
   ipcMain.on('pet:loft:ready',e=>{
     if(!from(e)||ready)return
     ready=true;lastReport='';snapshot=null
