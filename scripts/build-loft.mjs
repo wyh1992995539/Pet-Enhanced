@@ -27,8 +27,9 @@ const bundle = buildSync({
       SRGBColorSpace, Spherical, TextureLoader, TorusGeometry, TubeGeometry,
       Vector2, Vector3, WebGLRenderer, Bone, Skeleton, SkinnedMesh,
       WebGLRenderTarget, DepthTexture, ShaderMaterial, HalfFloatType, NoColorSpace, UnsignedIntType, NearestFilter,
-      Uint16BufferAttribute, AnimationClip, VectorKeyframeTrack, QuaternionKeyframeTrack
+      Uint16BufferAttribute, AnimationMixer, AnimationClip, VectorKeyframeTrack, QuaternionKeyframeTrack
     } from 'three'
+    export { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
     export { Reflector } from 'three/addons/objects/Reflector.js'
     export { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
     export { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'

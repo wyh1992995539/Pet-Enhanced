@@ -43,7 +43,7 @@ const MIN_MS = 60_000            // 一分钟（碎碎念间隔/静默窗口都�
 export default {
   id: 'pet',
   name: '桌宠增强版',
-  version: '1.1.0-enhanced.17',
+  version: '1.1.0-enhanced.18',
   api: 1,
   description: '支持随 DSH 启停、文字聊天和全局热键语音对讲。右键「回小屋」进入本机三维小屋，可安排活动、切换日夜，与桌宠共用对话和记忆。',
 
@@ -4075,8 +4075,8 @@ export default {
     // 【安全审查 P2】这个响应里揣着 bearer 令牌，所以额外收三道：
     //   ① 只允许 GET（浏览器里 `window.open`/`<a download>` 才走得通，恶意页面的跨站 POST 打不进来）；
     //   ② 显式 revalidate 头（no-store）：别让中间层/浏览器把含令牌的 zip 缓存下来；
-    //   ③ 大小上限：包本身是白名单文件拼的，正常几十 KB，超过就是出了怪事，直接拒绝而不是吐给调用方。
-    const CLIENT_PACKAGE_MAX_BYTES = 8 * 1024 * 1024 // 8MB 足够（实际 ~80KB）
+    //   ③ 只允许白名单模板。内嵌的离线角色数据约 22 MB，保留客户端包的总量限制。
+    const CLIENT_PACKAGE_MAX_BYTES = 32 * 1024 * 1024
     api.route('/client-package', (req, res) => {
       if (String(req.method || 'GET').toUpperCase() !== 'GET') {
         return api.core.http.send(res, 405, { ok: false, message: '客户端包只允许 GET（面板按钮本身就是 GET 下载）' })

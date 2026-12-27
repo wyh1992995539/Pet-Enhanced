@@ -1,0 +1,191 @@
+// PekolandBBQ 大肥鱼 v1.0.2 · 模型与动作 CC BY-NC-SA 4.0，署名详见 THIRD-PARTY-NOTICES.md。
+import {T,v,group,ball} from './loft-forms.mjs'
+import {createPet,seated} from './loft-pet.mjs'
+import {expression} from './loft-expression.mjs'
+import encoded from './loft-maid-data.mjs'
+
+async function decode(){
+  const bytes=typeof Uint8Array.fromBase64==='function'?Uint8Array.fromBase64(encoded.join('')):new Uint8Array(encoded.length*6144)
+  if(!Uint8Array.fromBase64){
+    let offset=0
+    for(const part of encoded){
+      const decoded=atob(part)
+      for(let j=0;j<decoded.length;j++)bytes[offset++]=decoded.charCodeAt(j)
+    }
+    return parse(bytes.subarray(0,offset))
+  }
+  return parse(bytes)
+}
+async function parse(bytes){
+  const data=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  const loader=new T.GLTFLoader()
+  // 使用 img 解码内嵌 PNG，受限于页面 img-src。整个小屋维持 connect-src none。
+  loader.register(parser=>{
+    parser.textureLoader=new T.TextureLoader(loader.manager)
+    return {name:'LocalEmbeddedImages'}
+  })
+  return loader.parseAsync(data,'')
+}
+
+export async function createMaid(){
+  const {scene,animations,parser}=await decode(),n=[]
+  scene.traverse(o=>{
+    const i=parser.associations.get(o)?.nodes
+    if(i!=null)n[i]=o
+    if(o.isMesh){
+      o.castShadow=true
+      if(o.isSkinnedMesh)o.frustumCulled=false
+      if(o.material.map)o.material.map.anisotropy=4
+    }
+  })
+  const pet=createPet(true),{chest,pelvis,neck,head,arms,legs}=pet
+  const unit=1.346,body=n[1],face=n[2]
+  pelvis.add(scene)
+  scene.scale.setScalar(unit)
+  // 原作的发束、裙摆变形、鳍耳和尾鳍按姿势混合。手脚、头部由小屋接触点控制。
+  const mixer=new T.AnimationMixer(scene)
+  const secondary=['idle','walk','bench','sleep'].map(name=>{
+    const clip=animations.find(c=>c.name===name)
+    const tracks=clip.tracks.filter(t=>/^(BackWaves|RearLock|SideWaves|SideMantlePivot|FaceCurlPivot|OuterForkPivot|RearWavePivot|OuterLoopPivot|LowerCurlPivot|FinBase|Ahoge|WhaleTail|TailBend|Flukes|Fluke|Petticoat|坐姿衬裙)/.test(t.name)||t.name.endsWith('.morphTargetInfluences'))
+    const act=mixer.clipAction(new T.AnimationClip(name,clip.duration,tracks)).play()
+    act.paused=true
+    return act
+  })
+  const emote=expression(n)
+  for(const i of [5,6,7,8])n[i].visible=false
+  // 按沙发深度重塑坐姿下摆，保留原来的站姿和褶皱。在膝盖处收住，鞋尖可以自然摆动。
+  const adjusted=new Set()
+  for(const i of [123,124,128,131,132]){
+    const geo=n[i].geometry,attr=geo.morphAttributes.position[0]
+    if(adjusted.has(attr))continue
+    adjusted.add(attr)
+    const base=geo.attributes.position
+    for(let j=0;j<attr.count;j++){
+      const y=base.getY(j)
+      const hem=Math.max(0,Math.min(1,(-y+.018)/.41))
+      attr.setY(j,attr.getY(j)+hem*.132)
+      attr.setZ(j,attr.getZ(j)*.36)
+    }
+    attr.needsUpdate=true
+  }
+  // 原手型适合握东西。挥手时四指随手腕伸展，收回手掌时逐渐屈指。
+  const fingers=[90,104].map(index=>{
+    const hand=n[index],s=index===90?-1:1
+    const digits=[]
+    for(let k=0;k<4;k++){
+      const finger=group(hand,'指节',s*(k-1.5)*.0117,-.028,0)
+      const length=[.032,.038,.035,.027][k]
+      ball(finger,0xf7cab1,0,-length*.43,0,.007,length*.63,.009,10)
+      finger.rotation.z=s*(k-1.5)*.135
+      digits.push(finger)
+    }
+    return digits
+  })
+  const armSize=body.scale.clone().multiplyScalar(unit)
+  const relative=v(),delta=v()
+  const drive=pet.pose
+  let sample
+  // 造型查看器可单独检查原作的动作。离开查看器动作时恢复骨架，再按家具位置解算。
+  pet.clips=animations.map(({name,duration})=>({name,duration}))
+  const pivot=group(pet.root,'原作动作')
+  pivot.scale.setScalar(unit)
+  const source=new T.AnimationMixer(scene)
+  pet.preview=(name,time)=>{
+    if(sample?.getClip().name!==name){
+      sample?.stop()
+      if(!sample){
+        mixer.stopAllAction()
+        pivot.add(scene)
+        scene.scale.setScalar(1)
+        pelvis.visible=false
+        n[125].visible=n[127].visible=n[85].visible=n[161].visible=true
+        fingers.flat().forEach(o=>o.visible=false)
+      }
+      const clip=animations.find(c=>c.name===name)
+      sample=source.clipAction(clip).play()
+      sample.paused=true
+    }
+    sample.time=time
+    source.update(0)
+    // 仅采样原作表情轨，继续使用高分辨率脸部和闭眼处理。
+    const smiling=n[5].scale.x>.5||n[8].scale.x>.5
+    const closed=smiling||n[6].scale.x>.5||n[7].scale.x>.5
+    n[3].scale.setScalar(1)
+    emote({lid:closed?0:1,mouth:smiling?2:0,smile:smiling})
+    return face
+  }
+  function pose(action='stand',t=0,state={}){
+    if(sample){
+      sample.stop();sample=null
+      pelvis.add(scene);scene.scale.setScalar(unit)
+      pelvis.visible=true
+      secondary.forEach(a=>a.play())
+    }
+    drive(action,t,state)
+    const clock=state.time??t
+    const sit=state.sit??+seated.has(action),nap=state.nap??+(action==='sleep')
+    const walk=state.walk??+(action==='walk')
+    const weights=[(1-walk)*(1-sit)*(1-nap),walk*(1-sit)*(1-nap),sit*(1-nap),nap]
+    secondary.forEach((act,i)=>{
+      const duration=act.getClip().duration
+      const time=i===1&&state.step!=null?duration*state.step/(14*Math.PI):clock
+      act.time=(time%duration+duration)%duration
+      act.setEffectiveWeight(weights[i])
+    })
+    mixer.update(0)
+    n[125].visible=sit<.994;n[127].visible=false
+    n[85].visible=nap<.52
+    n[161].visible=nap<.52
+    body.position.copy(chest.position).multiplyScalar(1/unit)
+    body.position.add(delta.set(0,.044,0).applyQuaternion(chest.quaternion))
+    body.quaternion.copy(chest.quaternion)
+    face.position.copy(head.position).applyQuaternion(neck.quaternion).add(neck.position)
+    face.position.y-=.044*unit
+    face.position.divide(armSize)
+    face.quaternion.copy(neck.quaternion)
+    emote(pet.faceState)
+    for(const {s,arm,fore,palm:handPose} of arms){
+      const i=s<0?88:102,upper=n[i],lower=n[i+1]
+      upper.position.copy(arm.position)
+      upper.position.y-=.044*unit
+      upper.position.divide(armSize)
+      upper.quaternion.copy(arm.quaternion)
+      lower.quaternion.copy(fore.quaternion)
+      upper.scale.setScalar(arm.scale.x*1.124)
+      // 贴合肘与手心的目标点。分量缩放先换回肩膀局部，避免体型比例使手指离开杯壁。
+      relative.set(0,-.238,0).applyQuaternion(arm.quaternion).divide(armSize)
+      lower.position.copy(relative).applyQuaternion(deltaQ.copy(arm.quaternion).invert()).multiplyScalar(1/1.124)
+      const q=deltaQ.copy(arm.quaternion).multiply(fore.quaternion)
+      const palm=relative.set(0,-.264,0).applyQuaternion(q).divide(armSize).applyQuaternion(q.invert()).multiplyScalar(1/1.124)
+      lower.scale.setScalar(palm.length()/.168)
+      const hand=n[i+2]
+      hand.position.copy(palm).multiplyScalar(1/lower.scale.x)
+      hand.quaternion.identity()
+      for(const digit of fingers[s<0?0:1]){
+        digit.visible=handPose.visible
+        digit.scale.y=handPose.scale.x
+        digit.rotation.x=(1-handPose.scale.x)*1.54
+      }
+      if(handPose.visible){
+        const target=deltaQ.multiply(handPose.quaternion).multiply(turnPalm)
+        hand.quaternion.slerp(target,handPose.scale.x)
+      }
+    }
+    for(const {s,thigh,shin,shoe} of legs){
+      const i=s<0?163:178
+      n[i].position.copy(thigh.position)
+      n[i].position.z+=.137*sit
+      n[i].position.multiplyScalar(1/unit)
+      n[i].quaternion.copy(thigh.quaternion)
+      n[i].scale.setScalar(1.56/unit)
+      n[i+1].position.y=-.257/1.56
+      n[i+1].quaternion.copy(shin.quaternion)
+      n[i+1].rotateX(-sit*(.34+.133*s*Math.sin(3.12*clock)))
+      n[i+3].quaternion.copy(shoe.quaternion)
+    }
+  }
+  const deltaQ=new T.Quaternion(),turnPalm=new T.Quaternion().setFromAxisAngle(v(0,0,1),Math.PI)
+  pet.pose=pose
+  pose()
+  return pet
+}

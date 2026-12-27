@@ -255,8 +255,8 @@ function pointers(stage,ui){
 export let stage,ui
 let last=0
 export function pause(){cancelAnimationFrame(animation);animation=0}
-function start(){
-  stage=createStage(canvas,{auto:pref.read('auto','true')!=='false',quality:pref.read('quality','fine')==='fine'})
+async function start(){
+  stage=await createStage(canvas,{auto:pref.read('auto','true')!=='false',quality:pref.read('quality','fine')==='fine'})
   ui=controls(stage)
   const input=pointers(stage,ui)
   window.addEventListener('resize',stage.resize)
@@ -285,4 +285,4 @@ function start(){
     stopped=true;pause();ui.unsubscribe?.();stage.destroy()
   },{once:true})
 }
-try{start()}catch(e){console.error(e);failure('没有成功启动三维画面。请检查显卡加速，或暂时使用原版小屋。')}
+export const ready=start().catch(e=>{console.error(e);failure('没有成功启动三维画面。请检查显卡加速，或暂时使用原版小屋。')})

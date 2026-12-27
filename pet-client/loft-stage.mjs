@@ -1,5 +1,6 @@
 import { T, v, clamp, mix, group, mesh, mat } from './loft-forms.mjs'
-import { createPet, PET_SCALE } from './loft-pet.mjs'
+import { createMaid } from './loft-maid.mjs'
+import { PET_SCALE } from './loft-pet.mjs'
 import { createRoom } from './loft-room.mjs'
 import { createLightPass } from './loft-light.mjs'
 import { createCamera } from './loft-camera.mjs'
@@ -81,11 +82,12 @@ function picker(camera,life,pet) {
   return {intersect,grabPlane}
 }
 
-export function createStage(canvas,initial={}){
+export async function createStage(canvas,initial={}){
   const renderer=new T.WebGLRenderer({canvas,alpha:false,antialias:true,powerPreference:'high-performance'})
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap
   const scene=new T.Scene(),rig=createCamera(areas),{camera}=rig
-  const pet=createPet(),room=createRoom(scene,renderer)
+  const model=createMaid(),room=createRoom(scene,renderer)
+  const pet=await model
   const life=new Life(initial)
   scene.add(pet.root)
   pet.root.scale.setScalar(PET_SCALE)

@@ -61,15 +61,29 @@ function onTable(item,at,rotation,pelvis,chest,carry,tilt,lift){
 }
 
 // 模型本地单位以脚底为零。根负责场景位置与朝向，骨骼在本地负责姿态。
-export function createPet() {
+// 外部模型仅需控制骨架。保留桌面坐标系、足底约束和道具，不分配旧模型的网格、发束与脸部画布。
+function controls(root) {
+  const pelvis=joint(root,'腰',0,.578,0),chest=joint(pelvis,'上身',0,.104,0)
+  const arms=[-1,1].map(s=>{
+    const arm=joint(chest,'肩'),fore=joint(arm,'肘',0,-.238,0)
+    const hand=joint(fore,'腕',0,-.211,0)
+    return {s,arm,fore,hand,palm:joint(hand,'掌'),hold:[]}
+  })
+  const legs=[-1,1].map(s=>{
+    const thigh=joint(pelvis,'髋',s*.124,.004,0),shin=joint(thigh,'膝',0,-.257,0)
+    return {s,thigh,shin,shoe:joint(shin,'踝',0,-.22,0)}
+  })
+  return {pelvis,chest,arms,legs}
+}
+export function createPet(rigOnly=false) {
   const root=group(null,'大肥鱼')
-  const {pelvis,chest,skirt,tail,arms,legs}=outfit(root)
+  const {pelvis,chest,skirt,tail,arms,legs}=rigOnly?controls(root):outfit(root)
   const neck=joint(chest,'颈',0,.543,.023)
   const head=joint(neck,'头',0,.568,.012)
-  const expression=makeFace(head)
-  const hair=makeHair(head)
+  const expression=rigOnly?((lid,mouth,smile)=>{expression.state={lid,mouth,smile}}):makeFace(head)
+  const hair=rigOnly?null:makeHair(head)
   const props=dishes(chest)
-  batch(head)
+  if(!rigOnly)batch(head)
   let last='stand'
   function pose(action='stand',seconds=0,state={}) {
     // 离线循环的首尾同相、同速。离散动作贴着节拍，头发、呼吸和尾巴保留各自的摆速。
@@ -119,16 +133,18 @@ export function createPet() {
     neck.rotation.set(-.048+.018*breath+.04*walk-.245*nap+lean+nod+.092*cube*Math.sin(hold*Math.PI)+(state.pitch||0)*attention,
       (.049*sway(1.23)+(state.look||0))*attention+interest,.025*sway(1.81)+.064*greeting-.083*rock)
     // 唇中心位于脸颊网格的正投影 UV 上。先换算到手臂和道具使用的胸骨空间。
-    const lips=v(0,-.414,.664).applyQuaternion(head.quaternion).add(head.position).applyQuaternion(neck.quaternion).add(neck.position)
-    const backswing=.035*sway(1.75)+.054*walk*Math.sin(step-.53)
-    hair.ahoge.rotation.z=backswing*1.46
-    hair.back.rotation.x=backswing+.094*walk-.072*sit+.068*air-.037*crouch
-    hair.back.scale.set(1,1-.102*nap,1-.112*sit-.321*nap)
-    hair.back.rotation.z=.04*wave
-    hair.sides.forEach((b,i)=>{
-      b.rotation.x=-.029*breath+.089*walk*Math.cos(step+i*Math.PI)-.294*sit-.473*nap-.086*air+.086*crouch
-      b.rotation.z=(i?1:-1)*(.016*wave+.062*sit+.067*drag+.052*nap)
-    })
+    const lips=(rigOnly?v(.019,-.532,.498):v(0,-.414,.664)).applyQuaternion(head.quaternion).add(head.position).applyQuaternion(neck.quaternion).add(neck.position)
+    if(!rigOnly){
+      const backswing=.035*sway(1.75)+.054*walk*Math.sin(step-.53)
+      hair.ahoge.rotation.z=backswing*1.46
+      hair.back.rotation.x=backswing+.094*walk-.072*sit+.068*air-.037*crouch
+      hair.back.scale.set(1,1-.102*nap,1-.112*sit-.321*nap)
+      hair.back.rotation.z=.04*wave
+      hair.sides.forEach((b,i)=>{
+        b.rotation.x=-.029*breath+.089*walk*Math.cos(step+i*Math.PI)-.294*sit-.473*nap-.086*air+.086*crouch
+        b.rotation.z=(i?1:-1)*(.016*wave+.062*sit+.067*drag+.052*nap)
+      })
+    }
     const closed=nap>.47||crouch>.862||(eat&&bite*hold>.83)||(drink&&sip*hold>.86)||action==='happy'
     const lid=closed?0:eyelids(duration?t:clock,duration)
     const mouth=nap>.42?0:speaking?voice:hello||action==='happy'?2:eat&&bite>.8?1:0
@@ -264,6 +280,7 @@ export function createPet() {
       if(waveHand) {
         const swing=Math.sin(beat(s<0?8.2:4.6,state.waveTime??t))
         const goal=s<0||kitchen?v(s*(.558+.072*swing),.539+.032*Math.cos(beat(8.2,state.waveTime??t)),.728):v(.429+.043*swing,.541+.044*wave,.653)
+        if(rigOnly&&s<0){goal.y+=.218;goal.z-=.095}
         reach(limb,goal,waveHand)
         const wrist=arm.quaternion.clone().multiply(fore.quaternion).invert()
         wrist.multiply(new T.Quaternion().setFromEuler(new T.Euler(.186,-s*.12,-s*(.154+.43*swing))))
@@ -271,10 +288,12 @@ export function createPet() {
         palm.position.set(0,-.037,.008)
       }
     }
-    skirt.rotation.z=.045*phase*walk+.016*wave+.068*rock
-    for(const m of skirt.children)if(m.morphTargetInfluences)m.morphTargetInfluences[0]=sit
-    tail.t.rotation.set(-.196+.088*sway(1.7)+sit*.63-.377*air-.125*push,.156*sway(1.9)-.34-.588*sit,.077*wave)
-    tail.end.rotation.set(.041+.25*sway(1.97),.06,.2*wave)
+    if(!rigOnly){
+      skirt.rotation.z=.045*phase*walk+.016*wave+.068*rock
+      for(const m of skirt.children)if(m.morphTargetInfluences)m.morphTargetInfluences[0]=sit
+      tail.t.rotation.set(-.196+.088*sway(1.7)+sit*.63-.377*air-.125*push,.156*sway(1.9)-.34-.588*sit,.077*wave)
+      tail.end.rotation.set(.041+.25*sway(1.97),.06,.2*wave)
+    }
     last=action
   }
   pose()

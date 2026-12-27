@@ -2268,7 +2268,8 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
   writeFileSync(join(appDir, 'node_modules', 'electron', 'dist', 'electron.exe'), Buffer.alloc(2 * 1024 * 1024))
   const r = env.exports.clientPackage()
   assert.equal(r.ok, true, '打包成功')
-  // 从 central directory 读条目名（只看名字，不解压内容）
+  // 仅扣除唯一的内嵌三维角色数据，源码与其余内容合计仍须小于 1 MiB。
+  let modelBytes = 0
   const zip = r.buffer
   const count = zip.readUInt16LE(zip.length - 22 + 10)
   let ptr = zip.readUInt32LE(zip.length - 22 + 16)
@@ -2276,6 +2277,7 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
   for (let i = 0; i < count; i++) {
     const nameLen = zip.readUInt16LE(ptr + 28)
     names.push(zip.toString('utf8', ptr + 46, ptr + 46 + nameLen))
+    if (names.at(-1) === 'loft-maid-data.mjs') modelBytes = zip.readUInt32LE(ptr + 20)
     ptr += 46 + nameLen + zip.readUInt16LE(ptr + 30) + zip.readUInt16LE(ptr + 32)
   }
   assert.ok(names.includes('main.js'), '必须含 main.js')
@@ -2283,7 +2285,9 @@ test('安全：客户端包只含客户端源码，不含 node_modules（消除 
   assert.ok(names.includes('package.json'), '下载包必须含 CommonJS 包清单')
   assert.ok(names.includes('host.json'), '必须含内嵌 host.json')
   assert.equal(names.some((n) => n.includes('node_modules')), false, '不得把 node_modules（electron.exe 等）打进包')
-  assert.ok(zip.length < 1024 * 1024, `包体积应远小于 1MB（实际 ${zip.length} 字节）`)
+  assert.equal(names.filter(n => n === 'loft-maid-data.mjs').length, 1)
+  assert.ok(modelBytes > 0 && modelBytes < 18 * 1024 * 1024)
+  assert.ok(zip.length - modelBytes < 1024 * 1024, '除角色外的体积应小于 1 MiB')
 })
 
 test('同机零退化：未配置 publicBaseUrl 时 host.json / guard 与旧行为一致', async () => {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {createHash} from 'node:crypto'
+import {gunzipSync} from 'node:zlib'
 import { readdirSync,readFileSync } from 'node:fs'
 import { H,activity,known,stairs,puzzleSpot,reachSpot } from '../pet-client/loft-layout.mjs'
 import { direct,openFloor,route,landing,walkable } from '../pet-client/loft-path.mjs'
@@ -28,6 +30,19 @@ test('3D 小屋离线模板及资源完整，前端不能读取本地凭据',()=
   }
   assert.match(readFileSync(new URL('loft-engine.mjs',client),'utf8').slice(0,1600),/MIT License/)
 })
+test('内嵌女仆装模型为已核对的发布文件，骨骼与坐姿变形匹配且资源全部内置',async()=>{
+  const {default:parts}=await import('../pet-client/loft-maid-data.mjs')
+  const raw=gunzipSync(Buffer.from(parts.join(''),'base64'))
+  assert.equal(createHash('sha256').update(raw).digest('hex'),'54f8e2b295f8a0998ae42ff8b1a1e13632ec24f715d1aba284461570eb1634ab')
+  assert.equal(raw.toString('ascii',0,4),'glTF')
+  const {images,buffers,nodes,meshes,animations}=JSON.parse(raw.toString('utf8',20,20+raw.readUInt32LE(12)))
+  assert.ok([...images,...buffers].every(o=>!o.uri))
+  assert.equal(animations.length,16)
+  for(const name of ['idle','walk','sleep','bench'])assert.ok(animations.some(a=>a.name===name))
+  assert.deepEqual([1,2,3,88,102,163,178].map(i=>nodes[i].name),['Body','Head','WhaleFace','ArmL','ArmR','LegL','LegR'])
+  for(const i of [123,124,128,131,132])assert.ok(meshes[nodes[i].mesh].primitives[0].targets[0].POSITION!=null)
+})
+
 test('所有动作有唯一合法落点，楼梯、家具、墙体不能作为普通地板',()=>{
   for(const key of names){
     const {floor,anchor,spot}=activity(key)

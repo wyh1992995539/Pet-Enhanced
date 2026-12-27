@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import loftState from '../pet-client/loft-state.cjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true })
+const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
 const files = [
   'index.mjs', 'local-transport.mjs', 'desktop-session.mjs', 'balance.mjs', 'chat-reactions.mjs', 'memory-sync.mjs', 'memory-facts.mjs', 'module.json',
   'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'PET_MODULE_API.md',
