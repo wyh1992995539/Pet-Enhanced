@@ -8,10 +8,31 @@ const limit=(value,n=500)=>typeof value==='string'?value.slice(0,n):''
 const chatItem=item=>({
   role:item?.role==='user'?'user':'pet',text:limit(item?.text,2800),messageId:limit(item?.messageId,128),
 })
+// 仅传递有界的动作键和时长，网页再按完整白名单核对。主进程不转交任意对象。
+function planData(data){
+  if(!data||typeof data.mode!=='string')return null
+  if(['stop','pause','next','resume'].includes(data.mode))return {mode:data.mode}
+  if(!['set','append'].includes(data.mode)||!Array.isArray(data.steps)||!data.steps.length||data.steps.length>8)return null
+  const steps=[]
+  for(const item of data.steps){
+    const key=item?.key,seconds=item?.seconds
+    if(typeof key!=='string'||(key!=='wave'&&(!scene({floor:1,state:key})||['walk','stand'].includes(key))))return null
+    if(seconds!==undefined&&(!Number.isInteger(seconds)||seconds<1||seconds>300))return null
+    steps.push(seconds===undefined?{key}:{key,seconds})
+  }
+  return {mode:data.mode,steps}
+}
+function context(data){
+  const here=scene(data)
+  if(!here)return null
+  const route=planData({mode:'set',steps:data.remaining})
+  return route?{...here,remaining:route.steps,paused:data.paused===true}:here
+}
 
-function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onExit,onLeave,onBusy,onDraft,onReply,onDismiss}) {
+function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onExit,onLeave,onBusy,onDraft,onReply,onDismiss,onVoice}) {
   const file=path.join(dir,'loft.html'),url=pathToFileURL(file).href
   let current=null,ready=false,pending=[],busy=false,classic=false,lastReport='',revision=0
+  let snapshot=null
   const active=()=>!!current&&!current.isDestroyed()
   const owns=w=>!!w&&w===current
   const from=e=>{
@@ -24,6 +45,11 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
       revision++
       pending=pending.filter(m=>!['chat','resume','open','toggle','accepted'].includes(m.type))
     }
+    if(data?.type==='plan'){
+      const plan=planData(data.plan)
+      if(!plan||getAccess().focus||!getAccess().local)return false
+      data={type:'plan',plan,stamp:data.stamp}
+    }
     if(!active())return false
     if(!ready){pending.push(data);if(pending.length>32)pending.shift();return true}
     current.webContents.send('pet:loft:message',data)
@@ -35,7 +61,7 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
   }
   ipcMain.on('pet:loft:ready',e=>{
     if(!from(e)||ready)return
-    ready=true;lastReport=''
+    ready=true;lastReport='';snapshot=null
     onReady(current)
     for(const data of pending)send(data)
     pending=[]
@@ -51,9 +77,16 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
   ipcMain.on('pet:loft:state',(e,data)=>{
     if(!from(e)||!ready||!getAccess().local)return
     const here=scene(data)
+    if(here)snapshot={house:context(data),stamp:Number.isSafeInteger(data.stamp)?data.stamp:0}
     if(!here||JSON.stringify(here)===lastReport)return
     lastReport=JSON.stringify(here)
     api.post('/house/state',here)
+  })
+  ipcMain.handle('pet:loft:voice',(e,cancel)=>{
+    if(!from(e)||!ready||!getAccess().local||!onVoice)return offline()
+    const access=getAccess()
+    if(!access.voice&&(access.focus||busy))return {ok:false,reason:access.focus?'focus':'busy'}
+    return onVoice(cancel===true)
   })
   ipcMain.handle('pet:loft:history',async e=>{
     if(!from(e)||!ready)return offline()
@@ -74,7 +107,7 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
     if(!access.local)return offline()
     if(!access.enabled)return {ok:false,reason:'disabled'}
     if(access.voice)return {ok:false,reason:'voice'}
-    const text=limit(raw).trim(),house=scene(data)
+    const text=limit(raw).trim(),house=context(data)
     if(!text||!house)return {ok:false,reason:'empty'}
     if(access.keyword&&text.includes(access.keyword)){
       onDismiss?.()
@@ -99,17 +132,19 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
       if(!after.local)return offline()
       if(!after.enabled||request!==revision)return {ok:false,reason:'disabled'}
       if(result?.closed){if(from(e))onDismiss?.();return {ok:true,closed:true}}
-      if(!result?.ok||!result.text)return {ok:false,reason:limit(result?.reason,50)||'disconnected'}
+      const plan=after.focus||after.voice?null:planData(result?.housePlan)
+      if(!result?.ok||!result.text)return {ok:false,reason:limit(result?.reason,50)||'disconnected',
+        ...(plan&&result?.reason==='empty'&&from(e)&&ready?{housePlan:plan}:{})}
       const item=chatItem(result)
       if(result.viaWindow!==false)onReply(item,e.sender)
       if(!from(e)||!ready)return offline()
-      return {ok:true,...item}
+      return {ok:true,...item,...(plan?{housePlan:plan}:result.houseMissed===true?{houseMissed:true}:{})}
     }catch{return offline()}
     finally{busy=false}
   })
   function open(area){
     if(active()){current.show();current.focus();return current}
-    ready=classic=false;pending=[];lastReport=''
+    ready=classic=false;pending=[];lastReport='';snapshot=null
     const width=Math.min(1550,Math.floor(area.width*.894))
     const height=Math.min(Math.floor(area.height*.877),Math.round(width*9/16))
     const w=new BrowserWindow({
@@ -163,6 +198,7 @@ function installLoft({BrowserWindow,ipcMain,dir,api,getAccess,onReady,onLost,onE
     }
     return w
   }
-  return {open,active,owns,send,isReady:()=>active()&&ready}
+  return {open,active,owns,send,isReady:()=>active()&&ready,isBusy:()=>busy,
+    snapshot:()=>active()&&ready&&getAccess().local?snapshot:null}
 }
-module.exports={installLoft}
+module.exports={installLoft,planData}

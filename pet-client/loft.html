@@ -32,6 +32,23 @@
         <button id="exit" title="回到桌面"><span data-icon="exit"></span><span class="optional">回桌面</span></button>
       </nav>
     </header>
+    <div id="live">
+      <section class="glass" id="voiceBar" hidden aria-label="语音对讲">
+        <span id="level" data-icon="mic"></span>
+        <span id="voiceState" role="status"></span>
+        <button id="voiceSend" hidden>发送</button>
+        <button id="voiceCancel" title="取消对讲" aria-label="取消对讲" data-icon="cancel"></button>
+      </section>
+      <section class="glass" id="itinerary" hidden aria-label="当前安排">
+        <div id="schedule" role="status">
+          <b id="planNow"></b>
+          <span id="planThen"></span>
+        </div>
+        <button id="planPause" data-icon="suspend" title="暂停计划" aria-label="暂停计划"></button>
+        <button id="planNext" data-icon="next" title="跳到下一步" aria-label="跳到下一步"></button>
+        <button id="planStop" data-icon="cancel" title="停止并清空计划" aria-label="停止并清空计划"></button>
+      </section>
+    </div>
     <div id="tag" hidden></div>
     <div id="toast" role="status" hidden></div>
     <button id="speech" hidden></button>
@@ -48,6 +65,8 @@
       <dl>
         <dt>移动</dt><dd>点地板，或直接拖她</dd>
         <dt>互动</dt><dd>点家具，点她打开对话</dd>
+        <dt>安排</dt><dd>试试「先吃饭，再去睡觉觉吧」</dd>
+        <dt class="voiceHelp" hidden>对讲</dt><dd class="voiceHelp" hidden>点麦克风说话，再点一次发送</dd>
         <dt>镜头</dt><dd>拖动旋转，右键拖动平移，滚轮缩放</dd>
         <dt>快捷键</dt><dd>1–4 切换镜头，H 隐藏操作栏，回车对话</dd>
       </dl>
@@ -55,10 +74,12 @@
     </section>
     <aside id="actions" hidden class="glass card" aria-label="更多活动"></aside>
     <nav id="dock" class="glass" aria-label="互动"></nav>
+    <button id="mic" class="glass" data-icon="mic" title="语音对讲" aria-label="语音对讲" hidden></button>
     <button id="talk" title="和大肥鱼聊天  Enter"><span data-icon="chat"></span><span>对话</span><i hidden></i></button>
     <section id="conversation" class="glass" hidden>
       <div class="chatHead"><span data-icon="whale" class="brand"></span>
         <span class="description"><b>大肥鱼</b><span id="connection">读取桌宠状态…</span></span>
+        <button id="chatMic" data-icon="mic" title="语音对讲" aria-label="语音对讲" hidden></button>
         <button data-icon="minus" id="minimize" title="收起对话" aria-label="收起对话"></button>
       </div>
       <div id="messages" role="log" aria-live="polite"></div>

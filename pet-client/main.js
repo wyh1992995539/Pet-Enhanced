@@ -385,6 +385,10 @@ async function pollLoop() {
         if (e.type === 'work') { if (!firstBoot) applyWork(e); continue }
         // 服务端的 listening 发生在录音提交之后，延迟事件不代表本机麦克风状态。
         if (e.type === 'voiceTalk') continue
+        if (e.type === 'loftPlan') {
+          if (!firstBoot && voiceTurn?.ticket && e.ticket === voiceTurn.ticket) applyVoicePlan(voiceTurn, e)
+          continue
+        }
         if (e.type === 'behavior' && !firstBoot) { handleBehavior(e).catch((err) => console.error('行为动作执行失败：', err && err.stack ? err.stack : err)); continue } // 下发层：行为动作单
         if (e.type === 'proactive' && String(e.text || '').trim() && !firstBoot) {
           await showBubble(e.text, e.mood, e.modality, e.anim, e.playbackId, e.purpose, '', e.emotionProfile)
@@ -702,6 +706,8 @@ function setFocusMode(enabled) {
   if (enabled && !focusOn) {
     stopMover()
     hideBubble()
+    if (voiceTurn?.room) stopVoiceTurn(voiceTurn, '进入专注模式，已取消对讲')
+    loft?.send({ type: 'focus' })
   }
   focusOn = enabled
   syncLife()
@@ -2557,12 +2563,17 @@ ipcMain.on('pet:chat:send', async (e, text) => {
   if (!t) return
   if (chatCfg.closeKeyword && t.includes(chatCfg.closeKeyword)) { closeChatWin(); return }
   desktopDraft = ''
-  const d = await apiPostAwait('/chat', { text: t })
+  const visit = houseVisit()
+  const d = await apiPostAwait('/chat', { text: t, ...(visit && { canEnter: true }) })
   if (current !== chatWin) {
     if (loft?.active() && d?.ok && d.text && d.viaWindow !== false) deliverReply(d)
     return
   }
   sendChat('__chatSent')
+  if (d?.houseEnter && chatOpen && chatCfg.enabled && !voiceTurn && enterByRequest(visit, d)) {
+    if (d.text && d.viaWindow !== false) deliverReply(d)
+    return
+  }
   if (d && d.ok && d.text) {
     if (d.viaWindow !== false) {
       deliverReply(d)
@@ -2607,11 +2618,38 @@ function updateVoiceConfig(cfg) {
   if (changed) {
     applyTrayMenu()
     refreshCloudSettings()
+    reportLoftVoice()
   }
 }
 
 function voiceNotice(text) {
+  if (loft?.isReady() && loft.send({ type: 'notice', text: String(text).slice(0, 160) })) return
   if (!showCloudNote(text, '语音对讲', 8)) showBubble(text, '', 'text', '', '', 'behavior', '语音对讲')
+}
+
+function reportLoftVoice() {
+  if (!loft?.isReady()) return
+  const enabled = voiceLocalEnabled && voiceTalkCfg.enabled && loftAccess().local
+  loft.send({ type: 'voice', enabled, hotkey: enabled ? voiceTalkReg : '',
+    state: voiceTurn?.state || 'idle', since: voiceTurn?.since, duration: voiceTurn?.duration })
+}
+
+function applyVoicePlan(turn, data) {
+  if (turn !== voiceTurn || !turn.sent || turn.request?.controller.signal.aborted ||
+      !turn.room || !loft?.owns(turn.room) || !loft.isReady() || !loftAccess().local || focusOn ||
+      !voiceLocalEnabled || !voiceTalkCfg.enabled || turn.planned || !data?.housePlan) return
+  turn.planned = loft.send({ type: 'plan', stamp: turn.snapshot.stamp, plan: data.housePlan })
+}
+
+function voiceResult(turn, data) {
+  if (!data || focusOn || !voiceLocalEnabled || !voiceTalkCfg.enabled) return
+  if (turn.room) applyVoicePlan(turn, data)
+  else if (data.houseEnter && enterByRequest(turn.visit, data)) turn.room = houseWin
+  if (!turn.room || !loft?.owns(turn.room) || !loftAccess().local) return
+  if (data.houseMissed) voiceNotice('这次没有收到新安排，可以直接说「上楼睡觉」。')
+  // 和语音对讲共享一次问答。仅在眼前的小屋显示，不再次发到 /chat。
+  if (data.heard || data.replyText) loft.send({ type: 'voiceReply',
+    heard: String(data.heard || '').slice(0, 500), text: String(data.replyText || '').slice(0, 500) })
 }
 
 function setLocalVoice(enabled) {
@@ -2623,6 +2661,7 @@ function setLocalVoice(enabled) {
   voiceLocalEnabled = enabled
   if (!enabled && voiceTurn) stopVoiceTurn(voiceTurn)
   applyVoiceTalkHotkey()
+  reportLoftVoice()
   applyTrayMenu()
   refreshCloudSettings()
   if (!saved) voiceNotice('本次已关闭，设置保存失败，重启后请再检查')
@@ -2669,7 +2708,9 @@ function stopVoiceTurn(turn, message) {
   turn.request?.controller.abort()
   if (!turn.win.isDestroyed()) turn.win.destroy()
   applyTrayMenu()
+  reportLoftVoice()
   if (message || turn.error) voiceNotice(message || turn.error)
+  if (loft?.active()) return
   if (chatOpen || cloudNote?.collapsed) showCloud()
   else if (cloudNote && !noteTimer) {
     const { text, tag, big, id } = cloudNote
@@ -2686,6 +2727,7 @@ function confirmVoiceTurn(turn) {
   turn.state = 'sending'
   turn.confirmed = true
   turn.mic = false
+  reportLoftVoice()
   turn.win.webContents.executeJavaScript('window.__voiceToggle()')
     .catch(() => stopVoiceTurn(turn, '录音未能提交，请重试'))
   paintCloud()
@@ -2701,6 +2743,11 @@ function toggleVoiceTalk() {
     if (active.state !== 'listening') return stopVoiceTurn(active, '本次对讲已取消')
     return confirmVoiceTurn(active)
   }
+  const room = loft?.active() ? houseWin : null
+  const snapshot = room ? loft.snapshot() : null
+  if (room && (focusOn || !snapshot || loft.isBusy())) {
+    return voiceNotice(focusOn ? '请先关闭专注模式' : snapshot ? '请稍等上一句回复' : '小屋还没准备好')
+  }
   let w
   try {
     w = new BrowserWindow({
@@ -2708,12 +2755,15 @@ function toggleVoiceTalk() {
       webPreferences: { nodeIntegration: true, contextIsolation: false, spellcheck: false, backgroundThrottling: false },
     })
   } catch { return voiceNotice('无法启动录音窗，请重试') }
-  const turn = voiceTurn = { win: w, state: 'preparing', mic: false }
+  const turn = voiceTurn = { win: w, state: 'preparing', mic: false, room, snapshot,
+    ticket: room ? require('node:crypto').randomBytes(16).toString('hex') : '',
+    visit: room ? null : houseVisit() }
+  reportLoftVoice()
   syncLife()
   armVoiceWatchdog(turn)
   applyTrayMenu()
   if (cloudNote && !cloudNote.collapsed) clearNote()
-  if (win && !win.isDestroyed()) {
+  if (!room && win && !win.isDestroyed()) {
     win.webContents.executeJavaScript('window.__hideBubble && window.__hideBubble()').catch(() => {})
     showCloud()
   }
@@ -2736,7 +2786,7 @@ function canUseMic(wc, permission, details) {
   return details?.mediaType !== 'video' && !details?.mediaTypes?.includes('video')
 }
 
-ipcMain.on('voice:state', (e, state) => {
+ipcMain.on('voice:state', (e, state, duration) => {
   const turn = voiceSender(e.sender)
   if (!turn) return
   if (state === 'listening' && !turn.mic) return
@@ -2745,10 +2795,17 @@ ipcMain.on('voice:state', (e, state) => {
   if (turn.state === state) return
   turn.state = state
   if (state === 'listening') turn.since = Date.now()
+  if (state === 'speaking' && Number.isFinite(duration) && duration > 0 && duration <= 60) turn.duration = duration
+  reportLoftVoice()
   if (['listening', 'thinking', 'speaking'].includes(state)) paintCloud()
 })
 ipcMain.on('voice:level', (e, value) => {
-  if (voiceSender(e.sender)?.state !== 'listening' || !cloudReady || !Number.isFinite(value)) return
+  if (voiceSender(e.sender)?.state !== 'listening' || !Number.isFinite(value)) return
+  if (voiceTurn.room && loft?.owns(voiceTurn.room)) {
+    loft.send({ type: 'level', level: Math.min(1, Math.max(0, value)) })
+    return
+  }
+  if (!cloudReady) return
   chatWin.webContents.send('pet:cloud:level', Math.min(1, Math.max(0, value)))
 })
 ipcMain.on('voice:message', (e, text) => {
@@ -2773,6 +2830,9 @@ ipcMain.handle('voice:request', async (e, opts) => {
   }
   const host = readHost()
   if (!host) return { ok: false, error: 'host-not-ready', message: '桌宠还没连上插件，稍等一下再试' }
+  if (turn.room && (!loft?.owns(turn.room) || !loft.isReady() || !isLoopbackHostname(new URL(host.baseUrl).hostname) || focusOn)) {
+    return { ok: false, error: 'cancelled', message: '小屋状态已改变，已取消本次对讲' }
+  }
   if (!isGet) turn.sent = true
   const controller = new AbortController()
   turn.request = { id, controller }
@@ -2780,12 +2840,14 @@ ipcMain.handle('voice:request', async (e, opts) => {
     const res = await fetch(`${host.baseUrl}${host.api}${p}`, {
       method: isGet ? 'GET' : 'POST', redirect: 'error',
       headers: { 'x-pet-token': host.token, ...(isGet ? {} : { 'content-type': 'application/json' }) },
-      body: isGet ? undefined : JSON.stringify(body || {}),
+      body: isGet ? undefined : JSON.stringify({ audio: body?.audio, mime: 'audio/wav',
+        ...(turn.room ? { house: turn.snapshot.house, ticket: turn.ticket } : turn.visit ? { canEnter: true } : {}) }),
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(isGet ? 7000 : 60_000)]),
     })
     const data = await res.json().catch(() => null)
     if (turn !== voiceTurn || controller.signal.aborted) return { ok: false, error: 'cancelled' }
     if (isGet && res.ok && data?.ok && data.enabled !== false && data.asrReady === true) turn.mic = true
+    if (!isGet && res.ok) voiceResult(turn, data)
     if (data && typeof data === 'object') return data
     return { ok: false, error: 'http-' + res.status, message: '语音服务未响应（HTTP ' + res.status + '）' }
   } catch (err) {
@@ -2828,6 +2890,18 @@ function houseCommand(cmd) {
 }
 // 三维页使用受限的本机桥。所有 HTTP 请求都经原来主进程，和桌面共享消息队列及凭据。
 let loft = null
+let houseGeneration = 0
+function houseVisit() {
+  if (houseAlive() || focusOn || !desktopVisible() || process.env.AURABOT_PET_HOUSE === 'classic' || !loftAccess().local) return null
+  return { generation: houseGeneration }
+}
+function enterByRequest(visit, data) {
+  if (!visit || visit.generation !== houseGeneration || !houseVisit()) return false
+  openHouse()
+  if (!loft?.active()) return false
+  if (data.housePlan) loft.send({ type: 'plan', plan: data.housePlan, stamp: 0 })
+  return true
+}
 let desktopDraft = ''
 let loftDraft = ''
 let resumePanel = false
@@ -2864,11 +2938,25 @@ function initLoft() {
       if (w !== houseWin) return
       houseReady = true
       reportChatState()
+      reportLoftVoice()
       if (chatCfg.enabled) loft.send({ type: 'resume', text: loftDraft, open: nextOpen })
       nextOpen = false
       applyTrayMenu()
     },
-    onLost() { houseReady = false; reportChatState() },
+    onLost() {
+      houseReady = false
+      if (voiceTurn?.room) stopVoiceTurn(voiceTurn)
+      reportChatState()
+    },
+    onVoice(cancel) {
+      if (cancel) {
+        if (voiceTurn?.room) stopVoiceTurn(voiceTurn, '本次对讲已取消')
+      } else {
+        if (!voiceLocalEnabled || !voiceTalkCfg.enabled) return { ok: false, reason: 'disabled' }
+        toggleVoiceTalk()
+      }
+      return { ok: true }
+    },
     onLeave(drop) { showPetFromHouse(drop ? screen.getCursorScreenPoint() : null) },
     onDraft(text) { loftDraft = text },
     onDismiss() { resumePanel = nextOpen = false; loftDraft = '' },
@@ -2876,6 +2964,7 @@ function initLoft() {
     onReply: deliverReply,
     onExit(w, classic) {
       if (houseWin !== w) return
+      if (voiceTurn?.room === w) stopVoiceTurn(voiceTurn)
       houseWin = null
       houseReady = false
       if (!running) return
@@ -2898,6 +2987,8 @@ function initLoft() {
 }
 function openHouse() {
   if (houseAlive()) { houseWin.show(); houseWin.focus(); return }
+  houseGeneration++
+  if (voiceTurn && !voiceTurn.sent) stopVoiceTurn(voiceTurn)
   if (process.env.AURABOT_PET_HOUSE === 'classic' || !fs.existsSync(path.join(__dirname, 'loft.html'))) {
     openClassicHouse()
     return

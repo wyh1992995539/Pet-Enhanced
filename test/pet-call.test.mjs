@@ -123,6 +123,62 @@ const fakeAsr = async () => '今晚一起去吃火锅吧'
 const fakeTts = (text) => ({ bytes: Buffer.from('tts:' + text), mime: 'audio/wav', engine: 'fake' })
 const asrReady = () => ({ ready: true, reason: '' })
 
+test('语音与小屋共享同一次模型规划，合成只读回答，提前事件不含录音和识别文字', async () => {
+  let heard='忙了这么久，自己给自己安排个放松的晚上吧'
+  const env=startModule({hooks:{asrProbe:asrReady,callAsr:async()=>heard,callTts:fakeTts}})
+  env.setThinkReply('我打算喝杯茶，看看风景再睡。\n[小屋] drink>balcony>sleep\n[记] 不要读')
+  const json={audio:fakeWav,house:{floor:2,state:'desk',night:true},ticket:'a'.repeat(32)}
+  const send=async data=>(await env.call('/voice/talk',{method:'POST',json:data})).json
+  const base=await env.call('/events?client=t1')
+  const d=await send(json)
+  assert.equal(d.ok,true)
+  assert.deepEqual(d.housePlan.steps.map(s=>s.key),['drink','balcony','sleep'])
+  assert.equal(d.heard,heard)
+  assert.equal(d.replyText,'我打算喝杯茶，看看风景再睡。')
+  assert.equal(Buffer.from(d.audioB64,'base64').toString(),'tts:'+d.replyText)
+  assert.equal(env.thinkCalls.length,1)
+  assert.equal(env.thinkCalls[0].noTools,true)
+  assert.match(env.thinkCalls[0].prompt,/二楼，夜景/)
+  assert.match(env.thinkCalls[0].prompt,/dine=吃饭/)
+  const after=await env.call('/events?client=t1&since='+base.json.cursor+'&wait=0')
+  const plans=after.json.events.filter(e=>e.type==='loftPlan')
+  assert.equal(plans.length,1)
+  assert.deepEqual(plans[0].housePlan,d.housePlan)
+  assert.equal(plans[0].ticket,json.ticket)
+  assert.doesNotMatch(JSON.stringify(plans),/audio|text|识别|晚上|放松|安排|吃饭/)
+  heard='去睡觉觉吧。'
+  const direct=await send(json)
+  assert.deepEqual(direct.housePlan,{mode:'set',steps:[{key:'sleep'}]})
+  assert.equal((await send({audio:fakeWav})).housePlan,undefined)
+  heard='不要去睡觉。'
+  assert.equal((await send(json)).housePlan,undefined)
+  heard='回小屋先吃饭再上楼睡觉。'
+  const home=await send({audio:fakeWav,canEnter:true})
+  assert.equal(home.houseEnter,true)
+  assert.deepEqual(home.housePlan.steps.map(s=>s.key),['dine','sleep'])
+})
+
+test('语音识别短句在等待模型时可执行，合成失败不丢计划，识别失败不动', async () => {
+  let heard='大肥鱼，去睡觉觉吧！'
+  const env=startModule({hooks:{asrProbe:asrReady,callAsr:async()=>heard,callTts:async()=>{throw Error('no tts')}}})
+  const json={audio:fakeWav,house:{floor:1,state:'drink',night:false},ticket:'b'.repeat(32)}
+  const base=await env.call('/events?client=t1')
+  let release,ready
+  const wait=new Promise(resolve=>{ready=resolve})
+  env.api.think=async()=>{ready();return new Promise(resolve=>{release=resolve})}
+  const pending=env.call('/voice/talk',{method:'POST',json})
+  await wait
+  const after=await env.call('/events?client=t1&since='+base.json.cursor+'&wait=0')
+  assert.equal(after.json.events.find(e=>e.type==='loftPlan').housePlan.steps[0].key,'sleep')
+  release('马上就去！')
+  const result=(await pending).json
+  assert.equal(result.error,'tts-failed');assert.equal(result.replyText,'马上就去！')
+  assert.equal(result.housePlan.steps[0].key,'sleep')
+  heard=''
+  const silent=(await env.call('/voice/talk',{method:'POST',json})).json
+  assert.equal(silent.error,'asr-failed');assert.equal(silent.housePlan,undefined)
+})
+
 // ---------- 1. settings 面板：call* 键保留复用，删 PTT/VAD，新增 voiceHotkey ----------
 
 test('语音对讲 settings：call* 键保留、voiceHotkey 新增、callPttKey/callVadSilence 已删', () => {

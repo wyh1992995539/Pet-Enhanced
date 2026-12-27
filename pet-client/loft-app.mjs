@@ -1,17 +1,14 @@
 import { icon } from './loft-icons.mjs'
 import { activity } from './loft-layout.mjs'
 import { conversation } from './loft-dialog.mjs'
+import { labels as activityLabels } from './loft-plan.mjs'
 import { createStage } from './loft-stage.mjs'
 
 const get=id=>document.getElementById(id)
 const bridge=window.petLoft
 const canvas=get('world'),overlay=get('overlay'),tag=get('tag')
 const views=['room','follow','portrait','top']
-const labels={
-  sofa:'坐沙发',drink:'喝茶',cube:'玩魔方',dine:'吃饭',desk:'用电脑',play:'散步',
-  kitchen:'做点心',balcony:'看风景',bedphone:'看手机',sleep:'睡觉',wardrobe:'照镜子',wave:'挥手',
-  upstairs:'上楼',downstairs:'下楼',more:'更多',stand:'站立',walk:'走动'
-}
+const labels={...activityLabels,more:'更多',stand:'站立',walk:'走动'}
 const status={
   sofa:'坐在沙发上',drink:'在沙发上喝茶',cube:'在玩魔方',dine:'在吃饭',desk:'在敲键盘',play:'在屋里散步',
   kitchen:'在做点心',balcony:'在窗边看风景',bedphone:'在床边看手机',sleep:'在被窝里睡觉',
@@ -74,17 +71,89 @@ function controls(stage){
     dock.querySelector('[data-action="more"]')?.setAttribute('aria-expanded',String(!extra.hidden))
   }
   function visible(show){
+    if(!show&&!get('voiceBar').hidden){note('对讲结束后可以隐藏操作栏。');return}
     overlay.hidden=!show;get('restore').hidden=show
     if(!show){menus();chat.close()}
   }
   function order(key,human=true){
     menus()
     const ok=stage.order(key,human)
+    if(ok)syncState()
     if(!ok)note('这条路走不通，试试别的位置。')
     return ok
   }
-  const readState=()=>({floor:life.floor,state:life.stairs?(life.motion.to===2?'upstairs':'downstairs'):life.motion?'walk':life.key,night:room.night})
-  const chat=conversation({stage,bridge,order,readState,onOpen(){visible(true);menus();if(rig.mode==='room')rig.reset('follow')}})
+  const readState=()=>({floor:life.floor,state:life.stairs?(life.motion.to===2?'upstairs':'downstairs'):life.motion?'walk':life.key,
+    night:room.night,stamp:life.revision,...(life.sequence?{remaining:life.remaining,paused:life.sequence.paused}:{})})
+  function syncState(){
+    const snapshot=readState(),id=JSON.stringify(snapshot)
+    if(lastState!==id){lastState=id;bridge?.state(snapshot)}
+  }
+  function arrange(plan){
+    if(state.drag)return false
+    const ok=stage.arrange(plan)
+    if(ok)syncState()
+    if(!ok)note(plan.mode==='append'?'安排太多了，最多保留 8 步。':plan.steps?'没能开始这项活动。':'现在没有待执行的安排。')
+    else if(plan.mode==='stop')note('已停止，剩下的安排已取消。')
+    else if(plan.mode==='append')note('已加到后面。')
+    return ok
+  }
+  const chat=conversation({stage,bridge,arrange,readState,onOpen(){visible(true);menus();if(rig.mode==='room')rig.reset('follow')}})
+  get('planStop').onclick=()=>arrange({mode:'stop'})
+  get('planNext').onclick=()=>arrange({mode:'next'})
+  get('planPause').onclick=()=>arrange({mode:life.sequence?.paused?'resume':'pause'})
+  let lastPlan='',voiceSince=0,lastSecond=-1
+  function updatePlan(){
+    if(life.planError){
+      note('没能到达「'+labels[life.planError]+'」的位置，已停止后续安排。')
+      life.planError=''
+    }
+    const s=life.sequence
+    const id=s?[life.revision,s.index,s.paused,life.phase].join('/'):''
+    if(id===lastPlan)return
+    lastPlan=id;get('itinerary').hidden=!s
+    if(!s)return
+    const names=life.remaining.map(step=>labels[step.key])
+    get('planNow').textContent=(s.paused?'已暂停 · ':'')+(s.index+1)+' / '+s.steps.length+'　'+names[0]
+    const next=names.slice(1,3).join(' → ')
+    get('planThen').textContent=next?'接着 '+next+(names.length>3?' …':''):life.motion?'正在前往':''
+    get('schedule').title=names.join(' → ')
+    const button=get('planPause')
+    icon(button,s.paused?'resume':'suspend')
+    button.title=s.paused?'继续计划':'暂停计划'
+    button.setAttribute('aria-label',button.title)
+    get('planNext').hidden=names.length===1
+  }
+  async function mic(cancel){
+    if(!bridge)return
+    try{
+      // 在同一帧里先取消旧计划再录音时，不能沿用上一个渲染帧的序号。
+      syncState()
+      const r=await bridge.voice(cancel)
+      if(!r?.ok)note(({focus:'请先关闭专注模式。',busy:'请稍等上一句回复。',disabled:'请先开启桌宠语音对讲。'})[r?.reason]||'暂时没连上语音对讲。')
+    }catch{note('暂时没连上语音对讲。')}
+  }
+  for(const id of ['mic','chatMic','voiceSend'])get(id).onclick=()=>mic(false)
+  get('voiceCancel').onclick=()=>mic(true)
+  function voice(msg){
+    const enabled=!!msg.enabled,active=enabled&&msg.state!=='idle',listening=active&&msg.state==='listening'
+    if(active)visible(true)
+    chat.voice(active,msg)
+    for(const id of ['mic','chatMic']){
+      const b=get(id)
+      b.hidden=!enabled
+      b.setAttribute('aria-pressed',String(active))
+      b.title=(listening?'发送录音':active?'取消对讲':'语音对讲')+(msg.hotkey?'  '+msg.hotkey:'')
+      b.setAttribute('aria-label',b.title)
+    }
+    for(const item of document.querySelectorAll('.voiceHelp'))item.hidden=!enabled
+    const bar=get('voiceBar')
+    bar.hidden=!active;bar.dataset.state=msg.state
+    get('voiceSend').hidden=!listening
+    get('level').style.removeProperty('--ring')
+    voiceSince=listening?Number(msg.since)||Date.now():0;lastSecond=-1
+    get('voiceState').textContent=({preparing:'正在准备麦克风…',listening:'正在听',sending:'正在发送…',
+      thinking:'大肥鱼正在想…',speaking:'大肥鱼在说话'})[msg.state]||''
+  }
   const primary=['play','sofa','drink','dine','sleep','more'],secondary=['cube','desk','kitchen','balcony','bedphone','wardrobe','wave']
   const buttons=[]
   for(const [group,keys] of [[dock,primary],[extra,secondary]])for(const key of keys){
@@ -118,6 +187,12 @@ function controls(stage){
   auto(life.auto,true);light(lighting,true)
   if(!bridge){get('exit').lastElementChild.textContent='关预览';get('exit').title='关闭独立预览'}
   function message(msg){
+    if(msg?.type==='voice')voice(msg)
+    if(msg?.type==='level'&&voiceSince)get('level').style.setProperty('--ring',(1+5*msg.level).toFixed(1)+'px')
+    if(msg?.type==='notice')note(msg.text,5400)
+    if(msg?.type==='voiceReply')chat.voiceReply(msg)
+    if(msg?.type==='plan'&&msg.stamp===life.revision)arrange(msg.plan)
+    if(msg?.type==='focus')life.takeOver()
     if(msg?.type==='chat')chat.receive(msg)
     if(msg?.type==='accepted')chat.accepted()
     if(msg?.type==='note'&&msg.text&&!chat.shown)chat.showSpeech(msg.text)
@@ -125,12 +200,19 @@ function controls(stage){
     if(msg?.type==='open')chat.open()
     if(msg?.type==='toggle'){if(chat.shown)chat.close();else chat.open()}
     if(msg?.type==='close')chat.dismiss()
-    if(msg?.type==='disabled')chat.disable()
+    if(msg?.type==='disabled'){chat.disable();life.takeOver()}
     const cmd=msg?.command
     if(msg?.type==='activity'&&cmd?.cmd==='state'&&activity(cmd.key))order(cmd.key,false)
   }
   const unsubscribe=bridge?.observe(message)
   function update(){
+    updatePlan()
+    if(voiceSince){
+      const sec=Math.max(0,Math.floor((Date.now()-voiceSince)/1000))
+      if(sec!==lastSecond){
+        lastSecond=sec;get('voiceState').textContent='正在听　'+String(sec).padStart(2,'0')+' 秒'
+      }
+    }
     if(lastMode!==rig.mode){
       lastMode=rig.mode
       for(const c of cameras)c.setAttribute('aria-pressed',String(c.dataset.camera===rig.mode))
@@ -147,8 +229,7 @@ function controls(stage){
       get('floor').title=life.floor===1?'上楼去卧室':'下楼去客厅'
       for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.action===life.goal))
     }
-    const snapshot=readState(),id=JSON.stringify(snapshot)
-    if(lastState!==id){lastState=id;bridge?.state(snapshot)}
+    syncState()
     if(!get('speech').hidden){
       const p=stage.pet.head.position.clone()
       stage.pet.head.getWorldPosition(p);p.y+=.438;p.project(rig.camera)
@@ -157,7 +238,7 @@ function controls(stage){
       get('speech').style.left=x+'px';get('speech').style.top=y+'px'
     }
   }
-  return {menus,order,chat,visible,update,message,unsubscribe,light,auto}
+  return {menus,order,arrange,chat,visible,update,message,unsubscribe,light,auto,syncState}
 }
 
 function pointers(stage,ui){
@@ -186,7 +267,7 @@ function pointers(stage,ui){
     if(!active.moved){
       if(Math.hypot(dx,dy)<5)return
       active.moved=true;canvas.dataset.drag=''
-      if(!active.pan&&active.hit?.id==='pet')stage.startGrab(active.u,active.w)
+      if(!active.pan&&active.hit?.id==='pet'&&stage.startGrab(active.u,active.w))ui.syncState()
     }
     if(state.drag){
       const h=stage.moving(e.clientX/innerWidth,e.clientY/innerHeight)
@@ -208,11 +289,12 @@ function pointers(stage,ui){
       if(outside&&bridge){cancel();exit(true);return}
       stage.moving(e.clientX/innerWidth,e.clientY/innerHeight)
       stage.releaseGrab(!outside)
+      ui.syncState()
     }else if(!moved&&button===0&&hit){
       if(hit.id==='pet')ui.chat.open()
       else if(hit.id==='floor'){
         const destination=life.go(...hit.point)
-        if(destination)stage.markAt(...destination)
+        if(destination){stage.markAt(...destination);ui.syncState()}
       }else ui.order(hit.id)
     }
     cancel()

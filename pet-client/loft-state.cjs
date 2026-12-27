@@ -3,7 +3,7 @@
 // 启动器、生成签名与模块打包采用同一份固定清单，不扫用户目录。
 const files = Object.freeze([
   'loft.html','loft.css','loft-preload.cjs','loft-window.cjs','loft-state.cjs',
-  'loft-app.mjs','loft-stage.mjs','loft-engine.mjs','loft-icons.mjs','loft-dialog.mjs',
+  'loft-app.mjs','loft-stage.mjs','loft-engine.mjs','loft-icons.mjs','loft-dialog.mjs','loft-plan.mjs',
   'loft-forms.mjs','loft-hair.mjs','loft-face.mjs','loft-outfit.mjs','loft-pet.mjs','loft-maid.mjs','loft-expression.mjs','loft-flow.mjs','loft-maid-data.mjs','loft-art.md',
   'loft-room.mjs','loft-lounge.mjs','loft-living.mjs','loft-bedroom.mjs','loft-tableware.mjs',
   'loft-architecture.mjs','loft-finish.mjs','loft-light.mjs','loft-camera.mjs',

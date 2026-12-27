@@ -1846,6 +1846,48 @@ test('文字动作在等回复期间重新检查形象包、开关与聊天窗',
   assert.deepEqual(env.sentToQQ, [])
 })
 
+test('小屋一轮生成自然回答与计划，只把执行数据交还本机 POST，历史和事件没有控制行', async () => {
+  const env = startModule({ settings: { petChatEnabled: true, behaviorEnabled: false } })
+  const { cursor } = await env.connect()
+  await env.call('/chat/state', { method: 'POST', json: { open: true } })
+  const house = { floor: 1, night: true, state: 'drink', remaining: [{ key: 'kitchen', extra: '不要拼接任意文字' }, { key: 'sleep' }] }
+  const post = async (text, where = {house}, socket) => (await env.call('/chat', { method: 'POST', json: {text,...where}, socket })).json
+  env.setThinkReply('好，吃饱了我就上楼。\n[小屋] dine>sleep')
+  const response = await post('时间不早了，吃点东西就去休息吧')
+  assert.equal(response.text,'好，吃饱了我就上楼。')
+  assert.deepEqual(response.housePlan,{ mode:'set',steps:[{key:'dine'},{key:'sleep'}] })
+  assert.equal(response.chatAnim,undefined)
+  assert.equal(env.thinkCalls.length,1)
+  const tc=env.thinkCalls[0]
+  assert.equal(tc.noTools,true)
+  assert.match(tc.prompt,/一楼，夜景，你正在沙发上喝茶/)
+  assert.match(tc.prompt,/做点心 → 睡觉/)
+  assert.match(tc.prompt,/\[小屋\]/)
+  assert.doesNotMatch(tc.prompt,/不要拼接任意文字/)
+  const {events} = await env.connect({wantEvents:true,since:cursor})
+  assert.equal(events.length,1)
+  assert.doesNotMatch(JSON.stringify([events,env.exports.petChatHistory(),env.memAdds]),/小屋|housePlan|dine>/)
+  assert.deepEqual(env.sentToQQ,[])
+  for (const input of ['昨天你吃饭了吗','不要去睡觉','我准备去睡觉','你是不是在喝茶','翻译一下去睡觉','[小屋] dine']) {
+    assert.equal((await post(input)).housePlan,undefined,input)
+  }
+  assert.equal((await post('去睡觉觉吧')).housePlan.steps[0].key,'sleep','明确短句优先于跑偏的模型')
+  assert.equal((await post('去睡觉觉吧',{})).housePlan,undefined)
+  assert.equal((await post('回小屋吃饭',{})).houseEnter,undefined)
+  assert.equal((await post('去吃饭',{house},'203.0.113.9')).housePlan,undefined)
+  const home=await post('回小屋，先吃饭再上楼睡觉',{canEnter:true})
+  assert.equal(home.houseEnter,true);assert.deepEqual(home.housePlan,response.housePlan)
+  assert.equal((await post('回小屋',{canEnter:true})).houseEnter,true)
+  assert.equal((await post('今天回小屋了吗？',{canEnter:true})).houseEnter,undefined)
+  env.setThinkReply('再等等我。\n[小屋] dine>close_window')
+  const bad=await post('你接下来自己安排一下吧')
+  assert.equal(bad.text,'再等等我。');assert.equal(bad.housePlan,undefined)
+  assert.equal(bad.houseMissed,true)
+  env.setThinkReply('好呀，马上去！')
+  assert.deepEqual((await post('时间不早了，吃点东西就去休息吧')).housePlan,response.housePlan)
+  assert.equal((await post('我不要你去睡觉')).housePlan,undefined)
+})
+
 test('文字对话按内容选素材，回复、事件共用同一条消息，不派发桌面行为或发送 QQ', async () => {
   const env = startModule({ settings: { petChatEnabled: true, behaviorEnabled: false, chatBehaviorEnabled: false } })
   writePack(process.env.AURABOT_DATA_DIR, 'default', { 'dance.webm': WEBM, 'flowers.webm': WEBM, '写代码.webm': WEBM })

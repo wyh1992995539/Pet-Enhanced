@@ -1,29 +1,12 @@
-import { activity } from './loft-layout.mjs'
-
-const actions=[
-  ['sofa','坐(?:到|在)?沙发(?:上)?|坐一会儿?'],['drink','(?:坐在沙发上)?喝(?:杯|点|一杯)?(?:茶|水|咖啡|牛奶|热茶)'],
-  ['dine','吃(?:早|中|午|晚)?饭|开饭|吃东西|(?:到)?餐桌(?:吃饭)?'],['sleep','(?:上楼|到床上|床上)?睡(?:觉|一觉|吧|个觉)?|上床(?:睡觉)?|休息'],
-  ['desk','(?:用|玩|打开)?电脑|打字|办公|写代码'],['kitchen','厨房|做(?:饭|点心|蛋糕)'],
-  ['cube','(?:玩|转)(?:个|一下)?魔方'],['play','(?:随便)?(?:散(?:散)?步|走(?:一走|走|动)|逛逛)'],
-  ['bedphone','(?:玩|看|刷)(?:一会儿?)?手机'],['balcony','(?:去)?阳台|看看?风景|看窗外|看看?窗外'],
-  ['upstairs','上楼|二楼'],['downstairs','下楼|一楼'],['wardrobe','照(?:照)?镜子|试衣服'],
-  ['wave','挥(?:挥)?手|打个招呼|招手'],
-].map(([id,words])=>[id,new RegExp('^(?:'+words+')$')])
-
-// 故意只匹配完整祈使短句。聊天里提到“昨晚没睡觉”等内容不应让角色中断当前活动。
-export function commandIn(text){
-  const cmd=String(text).trim().replace(/[\s，,。！？!~～、]/g,'')
-    .replace(/^(?:大肥鱼|肥鱼|鲸鱼娘)?(?:请你|请|你|咱们|我们)?(?:现在|快|可以)?(?:去给我|去|来|到)?/,'')
-    .replace(/(?:一下|一会儿?)?(?:吧|啦|呀|哦|好不好|好吗|可以吗|了)?$/,'')
-  return actions.find(([,pattern])=>pattern.test(cmd))?.[0]||''
-}
+import { directPlan,labels } from './loft-plan.mjs'
+export { commandIn } from './loft-plan.mjs'
 
 // 仅把短句转为数字节拍。按字和停顿控制嘴型，不在渲染状态保存原文。
-export function speechBeats(text){
+export function speechBeats(text,limit=7){
   const beats=[]
   let duration=0
   for(const ch of String(text).trim()){
-    if(duration>6.74)break
+    if(duration>limit-.26)break
     if(/[，,：:；;、。…？！!?\s.]/u.test(ch)){
       duration+=/[。…？！!?\n.]/u.test(ch)?.245:.128
       continue
@@ -33,7 +16,13 @@ export function speechBeats(text){
     beats.push([duration,span,round?3:beats.length%3===1?1:2])
     duration+=span
   }
-  return {duration:Math.min(7,duration+.085),beats}
+  return {duration:Math.min(limit,duration+.085),beats}
+}
+// 音频只在对讲窗中播放。三维页根据播放器的实际时长缩放口型节拍，结束/取消时复位。
+export function fitSpeech(phrase,seconds){
+  if(!phrase||!Number.isFinite(seconds)||seconds<=0||seconds>60||!phrase.duration)return phrase
+  const ratio=seconds/phrase.duration
+  return {duration:seconds,beats:phrase.beats.map(([start,span,shape])=>[start*ratio,span*ratio,shape])}
 }
 export function speechAt(phrase,time){
   if(!phrase)return
@@ -51,13 +40,14 @@ const reasons={
   empty:'这次没有收到回复。',voice:'语音对讲正在进行。',busy:'上一条消息还在发送。',
   disconnected:'暂时没连上桌宠，请稍后再试。'
 }
-export function conversation({stage,bridge,order,readState,onOpen}) {
+export function conversation({stage,bridge,arrange,readState,onOpen}) {
   const get=id=>document.getElementById(id)
   const panel=get('conversation'),box=get('messages'),form=get('compose'),info=get('hint'),status=get('connection')
   const talk=get('talk'),badge=talk.querySelector('i'),speech=get('speech')
   const input=form.querySelector('textarea'),submit=form.querySelector('button')
   const seen=new Set(),waiting=new Set()
-  let busy=false,loaded=false,loading=false,hide,view=0,revision=0,beginActivity=null
+  let busy=false,loaded=false,loading=false,hide,view=0,revision=0,beginActivity=null,voiceActive=false
+  let voiceBeats=null
   function add(role,text,id,before=false){
     if(!text||id&&seen.has(id))return false
     if(id)seen.add(id)
@@ -92,8 +82,8 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
     if(loading||loaded)return
     if(!bridge){
       status.textContent='独立预览 · 本机动作'
-      add('note','预览使用本机动作。试着说“去喝茶”或“上楼”。\n从桌宠进入时，这里沿用原来的对话和记忆。')
-      input.placeholder='试试“去吃饭”或“睡觉吧”'
+      add('note','预览使用本机动作。试试“先吃饭，再上楼睡觉觉吧”。\n从桌宠进入时，这里沿用原来的对话和记忆。')
+      input.placeholder='试试“先吃饭再上楼睡觉”'
       loaded=true
       return
     }
@@ -119,7 +109,7 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
       status.textContent='暂未连接'
       info.textContent='取不到最近的对话，发送时会重试。'
     }finally{
-      if(request===revision){loading=false;submit.disabled=busy}
+      if(request===revision){loading=false;submit.disabled=busy||voiceActive}
     }
   }
   function open(){
@@ -134,12 +124,19 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
   function submitText(e){
     e.preventDefault()
     const value=input.value.trim().slice(0,500)
-    if(!value||busy||loading)return
-    const key=commandIn(value),generation=view,request=revision
+    if(!value)return
+    const direct=directPlan(value),generation=view,request=revision,stamp=stage.life.revision
+    if(busy||loading||voiceActive){
+      // 正在等上一轮时仍可随时叫停，不发送第二个模型请求。
+      if(direct?.mode==='stop'){
+        arrange(direct);input.value='';bridge?.draft('')
+      }
+      return
+    }
     stage.life.attention()
     if(!bridge){
-      info.textContent=key?'已安排 · '+(activity(key)?.label||'挥手'):'独立预览只执行本机动作，聊天需要从桌宠进入。'
-      if(key){order(key);input.value=''}
+      info.textContent=direct?(direct.steps?.map(s=>labels[s.key]).join(' → ')||''):'独立预览只执行本机动作，聊天需要从桌宠进入。'
+      if(direct){arrange(direct);input.value=''}
       return
     }
     busy=true;submit.disabled=true;waiting.add(value)
@@ -148,14 +145,16 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
     row.className='user';row.textContent=value
     box.querySelector('.note')?.remove();box.append(row);box.scrollTop=box.scrollHeight
     let started=false
-    const animate=()=>{
-      if(!started&&key){order(key);started=true}
+    const animate=plan=>{
+      if(started||!plan||stamp!==stage.life.revision||request!==revision)return
+      started=true;arrange(plan)
     }
-    beginActivity=animate
+    beginActivity=()=>animate(direct)
     const accepted=bridge.send(value,readState())
     Promise.resolve(accepted).then(d=>{
       if(request!==revision)return
       if(d?.closed){row.remove();info.textContent='';dismiss();return}
+      animate(d?.housePlan)
       if(!d?.ok){
         info.textContent=reasons[d?.reason]||reasons.disconnected
         if(d?.reason!=='empty'){
@@ -164,7 +163,8 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
         }
         return
       }
-      animate();info.textContent='';status.textContent='桌宠对话'
+      info.textContent=d.houseMissed?'这次只收到回复，没有新动作。可以直接说「上楼睡觉」。':''
+      status.textContent='桌宠对话'
       receive(d)
     }).catch(()=>{
       if(request!==revision)return
@@ -172,7 +172,7 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
       info.textContent=reasons.disconnected
     }).finally(()=>{
       if(request!==revision)return
-      beginActivity=null;waiting.delete(value);busy=false;submit.disabled=loading
+      beginActivity=null;waiting.delete(value);busy=false;submit.disabled=loading||voiceActive
       bridge.draft(input.value)
       if(generation===view&&!panel.hidden)input.focus()
     })
@@ -193,5 +193,26 @@ export function conversation({stage,bridge,order,readState,onOpen}) {
     box.replaceChildren();seen.clear();waiting.clear();speech.textContent=''
     info.textContent=reasons.disabled;status.textContent='对话未开启'
   }
-  return {open,close,receive,showSpeech,disable,dismiss,accepted(){beginActivity?.()},resume(text){if(!input.value)input.value=text||''},get shown(){return !panel.hidden}}
+  function voice(active,msg){
+    voiceActive=active;submit.disabled=busy||loading||active
+    if(active)stage.life.attention()
+    if(active&&msg.state==='speaking'&&voiceBeats){
+      const phrase=fitSpeech(voiceBeats,msg.duration)
+      stage.state.phrase=voiceBeats=phrase
+      stage.state.talk=phrase.duration
+    }
+    if(!active&&voiceBeats){
+      if(stage.state.phrase===voiceBeats){stage.state.talk=0;stage.state.phrase=null}
+      voiceBeats=null
+    }
+  }
+  function voiceReply({heard,text}){
+    if(heard)add('user',heard)
+    if(text){
+      receive({text})
+      voiceBeats=speechBeats(text,60)
+    }
+  }
+  return {open,close,receive,showSpeech,disable,dismiss,voice,voiceReply,accepted(){beginActivity?.()},
+    resume(text){if(!input.value)input.value=text||''},get shown(){return !panel.hidden}}
 }

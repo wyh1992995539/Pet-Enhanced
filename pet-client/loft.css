@@ -76,6 +76,39 @@ header {position:absolute;top:var(--edge);left:var(--edge);right:var(--edge);dis
 #dock button[data-action="more"]:before {content:"";position:absolute;left:-6px;top:26%;height:48%;width:1px;background:var(--line)}
 #talk {right:var(--edge);color:#fffdf7;padding:0 21px;height:50px;gap:9px;border-radius:28px;background:var(--deep);border:1px solid #ffffff54;font-size:15px;font-weight:600;box-shadow:var(--shadow)}
 #talk:hover {background:var(--accent)}
+#mic {position:absolute;right:calc(var(--edge) + 114px);bottom:var(--edge);height:50px;width:50px;border-radius:50%;color:var(--accent)}
+#mic:hover,#chatMic:hover {background:#e3edf6}
+#mic[aria-pressed=true],#chatMic[aria-pressed=true] {background:var(--accent);color:white}
+#overlay:has(#conversation:not([hidden])) #mic {display:none}
+#overlay #live {position:absolute;top:calc(var(--edge) + 69px);left:var(--edge);display:grid;justify-items:start;gap:9px;pointer-events:none}
+#live section {pointer-events:auto;display:flex;align-items:center;gap:4px;padding:8px 9px 8px 16px;border-radius:19px}
+#live button {width:33px;height:33px;border-radius:50%}
+#live button:hover {background:#e3e8eb}
+#live svg {width:17px;height:17px}
+#live #planStop:hover,#live #voiceCancel:hover {color:#a14439;background:#f4e0d9}
+#schedule {display:grid;margin-right:4px;gap:1px;min-width:88px}
+#planNow {font-size:13px;font-variant-numeric:tabular-nums}
+#planThen {color:#706454;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:min(153px,24vw)}
+#planThen:empty {display:none}
+#live #voiceBar {padding-left:10px;color:var(--deep);font-size:13px;gap:8px;font-variant-numeric:tabular-nums}
+#level {display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:#dfe9f1}
+#voiceBar[data-state=listening] #level {background:#397e71;color:white;box-shadow:0 0 0 var(--ring,1px) #39857339}
+#live #voiceSend {width:52px;color:white;background:var(--accent);border-radius:18px}
+.chatHead #chatMic:not([hidden]) + #minimize {margin-left:0}
+#settings {max-height:calc(100vh - 102px);overflow:auto;scrollbar-width:thin}
+@media(max-width:1030px) {
+  #mic {right:calc(var(--edge) + 103px)}
+}
+@media(max-width:800px),(max-height:570px) {
+  #mic {right:calc(var(--edge) + 54px);height:47px;width:47px}
+  #overlay #live {top:calc(var(--edge) + 64px)}
+  #live section {padding:6px 7px 6px 11px;gap:2px}
+  #live button {width:30px;height:30px}
+  #planThen {max-width:117px}
+}
+@media(max-width:585px) {
+  #mic {right:var(--edge);bottom:calc(var(--edge) + 55px)}
+}
 #talk i {background:#f1aa6a;position:absolute;right:4px;top:0;border:1px solid white;border-radius:50%;width:12px;height:12px}
 .card {position:absolute}
 #actions {bottom:calc(var(--edge) + 81px)}

@@ -9,6 +9,7 @@ if(process.isMainFrame)contextBridge.exposeInMainWorld('petLoft', {
   classic:()=>ipcRenderer.send('pet:loft:classic'),
   state:here=>ipcRenderer.send('pet:loft:state',here),
   draft:text=>ipcRenderer.send('pet:loft:draft',text),
+  voice:cancel=>ipcRenderer.invoke('pet:loft:voice',cancel===true),
   history:()=>ipcRenderer.invoke('pet:loft:history'),
   send:(text,here)=>ipcRenderer.invoke('pet:loft:send',text,here),
   observe:listener=>{

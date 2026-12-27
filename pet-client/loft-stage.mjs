@@ -116,9 +116,16 @@ export async function createStage(canvas,initial={}){
     mark.position.set(x,(life.floor-1)*H+.04,z);state.mark=.94
   }
   function order(key,human=true){
+    if(!human&&(life.sequence||state.drag))return false
     if(state.drag)releaseGrab(false)
     const ok=life.issue(key,human)
     if(ok&&key!=='wave'&&key!=='play'&&rig.mode!=='top'&&human)rig.reset(rig.mode==='portrait'?'portrait':'follow')
+    return ok
+  }
+  function arrange(plan){
+    if(state.drag)return false
+    const ok=life.arrange(plan)
+    if(ok&&['set','append'].includes(plan.mode)&&rig.mode!=='top'&&rig.mode!=='portrait')rig.reset('follow')
     return ok
   }
   function startGrab(u,w){
@@ -126,7 +133,7 @@ export async function createStage(canvas,initial={}){
     const depth=camera.position.distanceTo(pet.head.getWorldPosition(v()))
     const anchor=picking.grabPlane(u,w,depth)
     state.drag={depth,offset:pet.root.position.clone().sub(anchor),pt:pet.root.position.clone(),hit:null}
-    life.frozen=true
+    life.takeOver();life.frozen=true
     return true
   }
   function moving(u,w){
@@ -213,6 +220,6 @@ export async function createStage(canvas,initial={}){
   function destroy(){
     fx?.dispose();room.dispose();renderer.dispose()
   }
-  return {renderer,scene,rig,pet,room,life,state,order,quality,resize,markAt,picking,frame,
+  return {renderer,scene,rig,pet,room,life,state,order,arrange,quality,resize,markAt,picking,frame,
     startGrab,moving,releaseGrab,steer,destroy,get elapsed(){return elapsed}}
 }

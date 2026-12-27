@@ -12,7 +12,7 @@ const PLAY_TIMEOUT_MS = 15_000
 let cfg = { enabled: true }
 let active = null
 let nextRequestId = 0
-const state = name => ipcRenderer.send('voice:state', name)
+const state = (name,duration) => ipcRenderer.send('voice:state', name, duration)
 
 function deadline(turn, ms, message) {
   clearTimeout(turn.timer)
@@ -228,7 +228,7 @@ async function submit(turn) {
   if (active !== turn) return
   try { await el.play() } catch { return failed() }
   if (active !== turn) return
-  state('speaking')
+  state('speaking', el.duration)
   const duration = Number.isFinite(el.duration) ? el.duration * 1000 : 0
   deadline(turn, Math.min(60_000, Math.max(PLAY_TIMEOUT_MS, duration + 5000)), '回答播放超时，已停止')
 }

@@ -1,6 +1,7 @@
 import { H,stairs,keystroke,activity,puzzleSpot,reachSpot,teaSpot,teaReach,mealSpot } from './loft-layout.mjs'
 import { FOOTSTEP,flightTime,stairPose,PET_SCALE } from './loft-stride.mjs'
 import { route,distance,walkable,landing,openFloor } from './loft-path.mjs'
+import { checkedPlan,MAX_STEPS } from './loft-plan.mjs'
 
 const clamp=t=>Math.min(1,Math.max(0,t))
 const smooth=t=>clamp(t)**2*(3-2*clamp(t))
@@ -11,6 +12,9 @@ const ground=floor=>(floor-1)*H
 const sameSeat=(a,b)=>a.base&&a.spot===b.spot
 const holding=new Set(['desk','bedphone','kitchen','wardrobe','balcony'])
 const placed=new Set(['drink','dine','cube'])
+// 从真正落座、拿好道具或到达落点开始计时。移动和上下楼都不消耗本步时间。
+const stay={kitchen:7,dine:10,drink:7,sofa:5,desk:8,cube:7,balcony:5,wardrobe:5,bedphone:7,
+  sleep:12,play:1.5,upstairs:.65,downstairs:.65,wave:2.1}
 function intent(key){
   const a=activity(key)
   return a?{...a,key}:null
@@ -52,6 +56,7 @@ export class Life {
     this.elapsed=0;this.stride=0;this.motion=null;this.pending=null
     this.hold=0;this.next=50;this.wave=0;this.frozen=false
     this.agenda=[];this.recent=[];this.lastMeal=-Infinity
+    this.revision=0;this.sequence=null;this.planError=''
     this.settle(intent(initial)||intent('sofa'))
   }
   get pos(){return [this.x,this.z]}
@@ -82,9 +87,85 @@ export class Life {
     this.auto=Boolean(enabled);this.agenda=[]
     if(this.auto){this.hold=0;this.next=this.elapsed+5}
   }
-  greet(){
+  // 主人给出的顺序与按钟点选取的 agenda 分开。revision 只在改口或接管时变化，
+  // 不因自动走到下一步而丢掉正在等待模型回答的“再做一件事”。
+  takeOver(){
+    this.revision++;this.attention();this.agenda=[];this.sequence=null
+    this.wave=0;this.planError=''
+  }
+  get remaining(){
+    const s=this.sequence
+    return s?s.steps.slice(s.index):[]
+  }
+  halt(){
+    this.takeOver()
+    const m=this.motion
+    if(!m&&this.key==='stand')return true
+    // 不在楼梯半途、半空或手持道具时瞬移。用现有离座和归还动画安全收尾。
+    const floor=this.stairs?m.to:this.floor
+    const p=this.stairs?landing[floor]:this.phase==='walk'?this.pos:
+      m?.item?.anchor||this.current.anchor||this.pos
+    return this.request(loose(floor,p.slice(),this.yaw),false)
+  }
+  arrange(data){
+    const plan=checkedPlan(data)
+    if(!plan||this.frozen)return false
+    const s=this.sequence
+    if(plan.mode==='stop')return this.halt()
+    if(plan.mode==='pause'||plan.mode==='resume'){
+      if(!s)return false
+      this.revision++;s.paused=plan.mode==='pause'
+      return true
+    }
+    if(plan.mode==='next'){
+      if(!s)return false
+      if(s.index+1>=s.steps.length)return this.halt()
+      this.revision++;s.index++;s.paused=false
+      return this.startStep()
+    }
+    if(plan.mode==='append'&&s){
+      const rest=this.remaining
+      if(rest.length+plan.steps.length>MAX_STEPS)return false
+      this.revision++
+      s.steps=rest.concat(plan.steps);s.index=0
+      return true
+    }
+    this.takeOver()
+    this.sequence={steps:plan.steps,index:0,paused:false,spent:0}
+    return this.startStep()
+  }
+  startStep(){
+    const s=this.sequence,{key}=s.steps[s.index]
+    s.spent=0;this.wave=0
+    if(this.issue(key,false))return true
+    this.planError=key;this.sequence=null
+    return false
+  }
+  continuePlan(dt){
+    const s=this.sequence
+    if(!s||s.paused||this.motion||this.pending)return
+    const {key,seconds}=s.steps[s.index]
+    if(key==='wave'&&this.key==='sleep'){
+      this.issue('bedphone',false)
+      return
+    }
+    if(key!=='wave'&&this.key!==key){
+      this.planError=key;this.sequence=null;return
+    }
+    s.spent+=dt
+    if(s.spent+1e-7<(seconds??stay[key])||this.wave>0)return
+    if(s.index+1<s.steps.length){
+      s.index++
+      this.startStep()
+    }else{
+      this.sequence=null;this.attention(45)
+      if(seconds!==undefined&&key!=='wave')this.halt()
+    }
+  }
+  greet(human=true){
+    if(human)this.takeOver()
     this.attention(60);this.wave=2.1
-    if(this.key==='sleep'&&!this.motion)this.issue('bedphone')
+    if(this.key==='sleep'&&!this.motion)this.issue('bedphone',false)
   }
   go(x,z){
     const floor=this.stairs?this.motion.to:this.floor
@@ -92,7 +173,7 @@ export class Life {
     return p&&this.request(loose(floor,p))?p:false
   }
   issue(key,human=true){
-    if(key==='wave'){this.greet();return true}
+    if(key==='wave'){this.greet(human);return true}
     const target=key==='play'?stroll(this.stairs?this.motion.to:this.floor,this.random):intent(key)
     return !!target&&this.request(target,human)
   }
@@ -103,12 +184,12 @@ export class Life {
     if(item&&item.floor!==this.floor)return this.issue(key)
     const p=item?.anchor||walkable(this.floor,x,z)
     if(!p)return false
-    this.attention();this.agenda=[];this.motion=null;this.pending=null
+    this.takeOver();this.motion=null;this.pending=null
     this.settle(loose(this.floor,p.slice(),item?.yaw||0))
-    return !item||this.request(item)
+    return !item||this.request(item,false)
   }
   request(a,human=true){
-    if(human){this.attention();this.agenda=[]}
+    if(human)this.takeOver()
     if(this.motion&&this.motion.kind!=='walk'){this.pending=a;return true}
     this.pending=null
     if(this.motion){
@@ -261,7 +342,8 @@ export class Life {
     if(!m){
       if(this.age>.49)this.fresh=false
       this.yaw=angle(this.yaw,this.current.yaw,1-Math.exp(-7.5*dt))
-      if(this.auto&&this.elapsed>=Math.max(this.next,this.hold)){
+      if(this.sequence)this.continuePlan(dt)
+      else if(this.auto&&this.elapsed>=Math.max(this.next,this.hold)){
         const hour=this.hour()
         const night=hour<6||hour>=23
         if(!this.agenda.length||night||this.agenda[0]==='sleep'){

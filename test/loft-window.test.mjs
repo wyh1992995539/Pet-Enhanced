@@ -37,7 +37,7 @@ function harness(opts={}){
   }
   const shell=loft.installLoft({BrowserWindow:Window,ipcMain,dir,api,getAccess:()=>access,
     onReady:()=>notes.push('ready'),onLost:()=>notes.push('lost'),onLeave:out=>notes.push(out),
-    onBusy:opts.onBusy||(()=>true),onReply:item=>replies.push(item),
+    onBusy:opts.onBusy||(()=>true),onReply:item=>replies.push(item),onVoice:opts.onVoice,
     onDraft:text=>drafts.push(text),onDismiss:()=>notes.push('dismiss'),
     onExit:(_,classic)=>notes.push(classic?'classic':'exit')})
   const win=shell.open(view)
@@ -97,6 +97,30 @@ test('专注、语音、回环及对话开关受原桌宠限制，关闭词不�
   assert.equal(q.notes.at(-1),'dismiss')
   assert.equal(q.calls.length,0);assert.equal(q.sent.length,0)
   q.win.close()
+})
+
+test('语音入口仅限当前回环小屋，动作快照不把剩余安排写进长期房间状态',async()=>{
+  const voice=[]
+  const q=harness({onVoice:cancel=>{voice.push(cancel);return {ok:true}}}),e=q.origin()
+  assert.equal((await q.invoke(e,'voice')).ok,false)
+  q.send(e,'ready')
+  assert.equal((await q.invoke({...e,senderFrame:{}},'voice')).ok,false)
+  q.access.local=false
+  assert.equal((await q.invoke(e,'voice')).ok,false)
+  q.access.local=true;q.access.focus=true
+  assert.equal((await q.invoke(e,'voice')).ok,false)
+  q.access.focus=false
+  q.send(e,'state',{...snapshot,stamp:3,remaining:[{key:'dine',junk:'private'}]})
+  q.send(e,'state',{...snapshot,stamp:4,remaining:[{key:'sleep'}]})
+  assert.deepEqual(q.shell.snapshot(),{house:{...snapshot,remaining:[{key:'sleep'}],paused:false},stamp:4})
+  assert.deepEqual(q.calls,[{route:'/house/state',data:snapshot}])
+  assert.equal((await q.invoke(e,'voice')).ok,true)
+  q.access.voice=true
+  await q.invoke(e,'voice',true)
+  assert.deepEqual(voice,[false,true])
+  q.win.close()
+  assert.equal(q.shell.snapshot(),null)
+  assert.equal((await q.invoke(e,'voice')).ok,false)
 })
 test('提交确认中切换专注时取消本次发送，恢复后可继续发送',async()=>{
   let change=true

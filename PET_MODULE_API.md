@@ -277,6 +277,12 @@ pet.dispatch({ text, modality?, purpose?, force?, anim?, emotion?, emotionProfil
   楼层只接受 1 或 2，动作只采用 `pet-client/loft-state.cjs` 中的固定映射。无效场景沿用普通桌面提示。渲染页使用隔离的预加载桥，
   主进程核对当前窗口、主文档和本机回环地址后沿用原有认证。小屋就绪期间每两分钟续报一次接收窗口状态。
   离开小屋时未完成的回复仍由主进程交给桌面，按 `messageId` 去重。对话开关关闭后取消待显示的记录与草稿。
+- **三维活动计划（enhanced.23）**。本机 POST /chat 与 POST /voice/talk 可附上 house，包含 state、floor、night、remaining、paused。
+  后两项只在本轮提供给模型，/house/state 仍只收前三项。桌面可传 canEnter，且主人明确要求回小屋时响应才带 houseEnter。
+  housePlan.mode 可为 set、append、stop、next、pause、resume。前两种附 steps 数组，每项含 key 和可选整数 seconds（1 到 300），总计最多 8 步。
+  本地明确短句优先，其他安排由同一次无工具回答的独立 [小屋] 行解析。动作只取固定名称，整行无效时拒绝执行。缺少有效安排时可返回 houseMissed。
+  控制行在写历史、共享记忆、合成声音和呈现前移除。语音合成失败时可把已解析的计划和文字回答交给当前窗口，不另写记忆。
+  对讲可附本轮随机 ticket，loftPlan 事件只携带该编号和动作，供同一轮在声音合成前开始播放动作。POST 作为后备。主进程核验录音窗和小屋归属，三维页按主人的操作序号拒绝过时的安排。
 - **界面历史**。`chat/history.jsonl` 只用于展示文字对话，不直接拼入模型请求。历史每行 `{ts,role,text}` 追加写，
   上限 `petChatMaxEntries`（头部截断），保留 `petChatRetentionDays` 天（0=永久），三者共用同一把锁。
 - **客户端**（`chat.html` + main.js）：全局快捷键单键 toggle（`globalShortcut`，注册失败=被占用 →
